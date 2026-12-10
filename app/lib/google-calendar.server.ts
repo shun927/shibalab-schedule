@@ -4,7 +4,6 @@ import type { Actor } from "./db.server";
 import { safeNext } from "./google.server";
 import { encodeBase64url, randomToken, sha256, tokenHash } from "./request.server";
 import type { RequestState } from "./request.server";
-import { configuredDomains } from "./runtime-config.server";
 import { zone } from "./schedule";
 import type { SlotInput } from "./schedule";
 
@@ -54,16 +53,15 @@ function cookieName(state: RequestState) {
   return `${state.secure ? "__Host-" : ""}gcal-flow`;
 }
 
-export function calendarCredentials(env: Partial<Pick<Env, "GOOGLE_CALENDAR_CLIENT_ID" | "GOOGLE_CALENDAR_CLIENT_SECRET" | "CALENDAR_TOKEN_KEY" | "ALLOWED_GOOGLE_HOSTED_DOMAINS">>) {
+export function calendarCredentials(env: Partial<Pick<Env, "GOOGLE_CALENDAR_CLIENT_ID" | "GOOGLE_CALENDAR_CLIENT_SECRET" | "CALENDAR_TOKEN_KEY">>) {
   const clientId = env.GOOGLE_CALENDAR_CLIENT_ID?.trim();
   const clientSecret = env.GOOGLE_CALENDAR_CLIENT_SECRET?.trim();
   const tokenKey = env.CALENDAR_TOKEN_KEY?.trim();
-  const domains = configuredDomains(env.ALLOWED_GOOGLE_HOSTED_DOMAINS);
-  if (!clientId || !clientSecret || !tokenKey || !domains.length) return null;
-  return { clientId, clientSecret, tokenKey, domains };
+  if (!clientId || !clientSecret || !tokenKey) return null;
+  return { clientId, clientSecret, tokenKey };
 }
 
-export function calendarOAuthConfigured(env: Partial<Pick<Env, "GOOGLE_CALENDAR_CLIENT_ID" | "GOOGLE_CALENDAR_CLIENT_SECRET" | "CALENDAR_TOKEN_KEY" | "ALLOWED_GOOGLE_HOSTED_DOMAINS">>) {
+export function calendarOAuthConfigured(env: Partial<Pick<Env, "GOOGLE_CALENDAR_CLIENT_ID" | "GOOGLE_CALENDAR_CLIENT_SECRET" | "CALENDAR_TOKEN_KEY">>) {
   return calendarCredentials(env) !== null;
 }
 
@@ -166,6 +164,10 @@ export async function startCalendarOAuth(
   const creds = calendarCredentials(state.env);
   if (!creds) throw new Response("Google カレンダー連携の設定が必要です。", { status: 503 });
 
+  const existing = await runQuery(state.env.DB.prepare(
+    "select account_label from calendar_connections where user_id = ?",
+  ).bind(actor.id).first<{ account_label: string }>());
+
   const rawState = randomToken();
   const stateHash = await tokenHash(rawState);
   const verifier = randomToken();
@@ -180,7 +182,7 @@ export async function startCalendarOAuth(
 
   state.writeCookie(cookieName(state), rawState, "/", 600);
 
-  const requestedScope = grant === "write" ? `openid ${scopeAppCreated}` : `openid ${scopeFreeBusy}`;
+  const requestedScope = grant === "write" ? `openid email ${scopeAppCreated}` : `openid email ${scopeFreeBusy}`;
   const params = new URLSearchParams({
     client_id: creds.clientId,
     redirect_uri: `${state.origin}/auth/google-calendar/callback`,
@@ -190,10 +192,12 @@ export async function startCalendarOAuth(
     code_challenge: encodeBase64url(await sha256(verifier)),
     code_challenge_method: "S256",
     access_type: "offline",
-    prompt: "consent",
+    prompt: existing ? "consent" : "select_account consent",
     include_granted_scopes: "true",
   });
-  if (creds.domains.length === 1) params.set("hd", creds.domains[0]);
+  if (existing?.account_label && existing.account_label.includes("@")) {
+    params.set("login_hint", existing.account_label);
+  }
   return `${issuer}/o/oauth2/v2/auth?${params}`;
 }
 
@@ -218,121 +222,178 @@ async function createDedicatedCalendar(accessToken: string, fetcher: typeof fetc
   return body.id;
 }
 
-export async function completeCalendarOAuth(state: RequestState, actor: Actor, fetcher: typeof fetch = fetch) {
+export type VerifiedCalendarIdentity = {
+  sub: string;
+  email?: string;
+};
+
+async function verifyCalendarIdToken(idToken: string, clientId: string): Promise<VerifiedCalendarIdentity> {
+  const { payload } = await jwtVerify(idToken, signingKeys, {
+    issuer: [issuer, "accounts.google.com"],
+    audience: clientId,
+    requiredClaims: ["exp", "sub"],
+    algorithms: ["RS256"],
+  });
+  if (typeof payload.sub !== "string" || !payload.sub) throw new Error("Missing subject claim");
+  return {
+    sub: payload.sub,
+    email: typeof payload.email === "string" ? payload.email : undefined,
+  };
+}
+
+export type CompleteCalendarOAuthResult =
+  | { ok: true; nextPath: string; grantedFreeBusy: boolean; grantedWrite: boolean; requestedGrant: CalendarGrant }
+  | { ok: false; nextPath: string; reason: "cancelled" | "denied" | "error" };
+
+export async function completeCalendarOAuth(
+  state: RequestState,
+  actor: Actor,
+  options?: {
+    fetcher?: typeof fetch;
+    verifyIdToken?: (idToken: string, clientId: string) => Promise<VerifiedCalendarIdentity>;
+  },
+): Promise<CompleteCalendarOAuthResult> {
+  const fetcher = options?.fetcher ?? fetch;
+  const verifyIdToken = options?.verifyIdToken ?? verifyCalendarIdToken;
   const creds = calendarCredentials(state.env);
   const urlParams = new URL(state.request.url).searchParams;
   const cookieState = state.cookies.get(cookieName(state));
   state.writeCookie(cookieName(state), "", "/", 0);
 
   const returnedState = urlParams.get("state");
-  const code = urlParams.get("code");
-  if (!creds || !cookieState || !returnedState || cookieState !== returnedState || !code) {
-    throw new Error("Invalid calendar OAuth callback");
+  if (!creds || !cookieState || !returnedState || cookieState !== returnedState) {
+    return { ok: false, nextPath: "/", reason: "error" };
   }
 
   const stateHash = await tokenHash(returnedState);
-  const [flowQuery, profileQuery] = await runQuery(state.env.DB.batch([
+  const [flowQuery] = await runQuery(state.env.DB.batch([
     state.env.DB.prepare(`
       select circle_id, grant_kind, verifier, next_path from calendar_oauth_flows
       where state_hash = ? and user_id = ? and session_hash = ? and expires_at > ${dbNow}
     `).bind(stateHash, actor.id, actor.sessionHash),
-    state.env.DB.prepare("select google_sub from profiles where id = ?").bind(actor.id),
     state.env.DB.prepare("delete from calendar_oauth_flows where state_hash = ?").bind(stateHash),
   ]));
 
   const flow = (flowQuery.results as { circle_id: string; grant_kind: CalendarGrant; verifier: string; next_path: string }[])[0];
-  const profile = (profileQuery.results as { google_sub: string }[])[0];
-  if (!flow || !profile) throw new Error("Expired or mismatched calendar OAuth flow");
+  if (!flow) return { ok: false, nextPath: "/", reason: "error" };
+  const nextPath = safeNext(flow.next_path);
 
-  const tokenRes = await fetcher("https://oauth2.googleapis.com/token", {
-    method: "POST",
-    body: new URLSearchParams({
-      grant_type: "authorization_code",
-      code,
-      client_id: creds.clientId,
-      client_secret: creds.clientSecret,
-      redirect_uri: `${state.origin}/auth/google-calendar/callback`,
-      code_verifier: flow.verifier,
-    }),
-    redirect: "manual",
-    signal: AbortSignal.timeout(9_000),
-  });
-  if (!tokenRes.ok) throw new Error("Google Calendar token exchange failed");
-  const tokenBody = await tokenRes.json() as {
-    access_token?: string;
-    refresh_token?: string;
-    id_token?: string;
-    scope?: string;
-  };
-  if (!tokenBody.access_token || !tokenBody.id_token) throw new Error("Missing tokens");
-
-  // Enforce Shibaura Gmail (same Google subject & allowed hosted domain)
-  const { payload } = await jwtVerify(tokenBody.id_token, signingKeys, {
-    issuer: [issuer, "accounts.google.com"],
-    audience: creds.clientId,
-    requiredClaims: ["exp", "sub", "hd"],
-    algorithms: ["RS256"],
-  });
-  const domain = typeof payload.hd === "string" ? payload.hd.toLowerCase() : "";
-  if (typeof payload.sub !== "string" || payload.sub !== profile.google_sub || !creds.domains.includes(domain)) {
-    throw new Error("Must use the same university Google account");
+  if (urlParams.get("error")) {
+    return { ok: false, nextPath, reason: "cancelled" };
   }
+  const code = urlParams.get("code");
+  if (!code) return { ok: false, nextPath, reason: "error" };
 
-  const existing = await runQuery(state.env.DB.prepare(`
-    select id, scopes, token_ct, key_version, sync_calendar_id, sync_mode from calendar_connections where user_id = ?
-  `).bind(actor.id).first<{
-    id: string; scopes: string; token_ct: string; key_version: number; sync_calendar_id: string | null; sync_mode: SyncMode;
-  }>());
+  try {
+    const tokenRes = await fetcher("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        client_id: creds.clientId,
+        client_secret: creds.clientSecret,
+        redirect_uri: `${state.origin}/auth/google-calendar/callback`,
+        code_verifier: flow.verifier,
+      }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(9_000),
+    });
+    if (!tokenRes.ok) return { ok: false, nextPath, reason: "error" };
+    const tokenBody = await tokenRes.json() as {
+      access_token?: string;
+      refresh_token?: string;
+      id_token?: string;
+      scope?: string;
+    };
+    if (!tokenBody.access_token || !tokenBody.id_token) return { ok: false, nextPath, reason: "error" };
 
-  const connectionId = existing?.id ?? crypto.randomUUID();
-  const keyVersion = existing?.key_version ?? 1;
-  const grantedScopes = new Set([
-    ...parseScopes(existing?.scopes ?? "[]"),
-    ...(tokenBody.scope ?? "").split(/\s+/).filter(Boolean),
-  ]);
-  const relevantScopes = [...grantedScopes].filter(s => s === scopeFreeBusy || s === scopeAppCreated);
+    // Allow any Google account (including personal Gmail) for calendar integration
+    const identity = await verifyIdToken(tokenBody.id_token, creds.clientId);
 
-  let tokenCt = existing?.token_ct ?? "";
-  if (tokenBody.refresh_token) {
-    tokenCt = await encryptRefreshToken(creds.tokenKey, tokenBody.refresh_token, tokenAad(connectionId, actor.id, keyVersion));
-  }
-  if (!tokenCt) throw new Error("Missing refresh token");
+    const existing = await runQuery(state.env.DB.prepare(`
+      select id, google_sub, scopes, token_ct, key_version, sync_calendar_id, sync_mode from calendar_connections where user_id = ?
+    `).bind(actor.id).first<{
+      id: string; google_sub: string; scopes: string; token_ct: string; key_version: number; sync_calendar_id: string | null; sync_mode: SyncMode;
+    }>());
 
-  let syncCalendarId = existing?.sync_calendar_id ?? null;
-  let syncMode: SyncMode = existing?.sync_mode ?? "off";
-  if (relevantScopes.includes(scopeAppCreated)) {
-    if (!syncCalendarId) {
-      syncCalendarId = await createDedicatedCalendar(tokenBody.access_token, fetcher);
+    const sameAccount = existing !== null && existing.google_sub === identity.sub;
+    const returnedScopes = (tokenBody.scope ?? "").split(/\s+/).filter(Boolean);
+    const requestedScope = flow.grant_kind === "write" ? scopeAppCreated : scopeFreeBusy;
+    if (!returnedScopes.includes(requestedScope)) {
+      return { ok: false, nextPath, reason: "denied" };
     }
-    if (syncMode === "off" && flow.grant_kind === "write") {
-      syncMode = "not_declined";
+
+    const connectionId = sameAccount ? existing.id : crypto.randomUUID();
+    const keyVersion = sameAccount ? existing.key_version : 1;
+    const grantedScopes = new Set([
+      ...(sameAccount ? parseScopes(existing.scopes) : []),
+      ...returnedScopes,
+    ]);
+    const relevantScopes = [...grantedScopes].filter(s => s === scopeFreeBusy || s === scopeAppCreated);
+
+    let tokenCt = sameAccount ? existing.token_ct : "";
+    if (tokenBody.refresh_token) {
+      tokenCt = await encryptRefreshToken(creds.tokenKey, tokenBody.refresh_token, tokenAad(connectionId, actor.id, keyVersion));
     }
+    if (!tokenCt) return { ok: false, nextPath, reason: "error" };
+
+    let syncCalendarId = sameAccount ? existing.sync_calendar_id : null;
+    let syncMode: SyncMode = sameAccount ? existing.sync_mode : "off";
+    if (relevantScopes.includes(scopeAppCreated)) {
+      if (!syncCalendarId) {
+        syncCalendarId = await createDedicatedCalendar(tokenBody.access_token, fetcher);
+      }
+      if (syncMode === "off" && flow.grant_kind === "write") {
+        syncMode = "not_declined";
+      }
+    }
+
+    const accountLabel = identity.email ? identity.email.slice(0, 254) : "Google アカウント";
+    if (existing && !sameAccount) {
+      // Best-effort revoke old account token and replace connection cleanly
+      try {
+        const oldRefresh = await decryptRefreshToken(creds.tokenKey, existing.token_ct, tokenAad(existing.id, actor.id, existing.key_version));
+        await revokeGoogleToken(oldRefresh, fetcher);
+      } catch {
+        // Non-blocking cleanup
+      }
+      await runQuery(state.env.DB.batch([
+        state.env.DB.prepare("delete from poll_availability where user_id = ?").bind(actor.id),
+        state.env.DB.prepare("delete from calendar_connections where id = ? and user_id = ?").bind(existing.id, actor.id),
+        state.env.DB.prepare(`
+          insert into calendar_connections (id, user_id, google_sub, account_label, scopes, token_ct, key_version, sync_calendar_id, sync_mode, status, updated_at)
+          values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ${dbNow})
+        `).bind(connectionId, actor.id, identity.sub, accountLabel, JSON.stringify(relevantScopes), tokenCt, keyVersion, syncCalendarId, syncMode),
+      ]));
+    } else {
+      await runQuery(state.env.DB.prepare(`
+        insert into calendar_connections (id, user_id, google_sub, account_label, scopes, token_ct, key_version, sync_calendar_id, sync_mode, status, updated_at)
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ${dbNow})
+        on conflict(user_id) do update set
+          account_label = excluded.account_label,
+          scopes = excluded.scopes,
+          token_ct = excluded.token_ct,
+          sync_calendar_id = excluded.sync_calendar_id,
+          sync_mode = excluded.sync_mode,
+          status = 'active',
+          updated_at = ${dbNow}
+      `).bind(connectionId, actor.id, identity.sub, accountLabel, JSON.stringify(relevantScopes), tokenCt, keyVersion, syncCalendarId, syncMode).run());
+    }
+
+    return {
+      ok: true,
+      nextPath,
+      grantedFreeBusy: relevantScopes.includes(scopeFreeBusy),
+      grantedWrite: relevantScopes.includes(scopeAppCreated),
+      requestedGrant: flow.grant_kind,
+    };
+  } catch {
+    return { ok: false, nextPath, reason: "error" };
   }
-
-  const accountLabel = typeof payload.email === "string" ? payload.email.slice(0, 254) : `${domain} アカウント`;
-  await runQuery(state.env.DB.prepare(`
-    insert into calendar_connections (id, user_id, google_sub, account_label, scopes, token_ct, key_version, sync_calendar_id, sync_mode, status, updated_at)
-    values (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ${dbNow})
-    on conflict(user_id) do update set
-      account_label = excluded.account_label,
-      scopes = excluded.scopes,
-      token_ct = excluded.token_ct,
-      sync_calendar_id = excluded.sync_calendar_id,
-      sync_mode = excluded.sync_mode,
-      status = 'active',
-      updated_at = ${dbNow}
-  `).bind(connectionId, actor.id, payload.sub, accountLabel, JSON.stringify(relevantScopes), tokenCt, keyVersion, syncCalendarId, syncMode).run());
-
-  return {
-    nextPath: safeNext(flow.next_path),
-    grantedFreeBusy: relevantScopes.includes(scopeFreeBusy),
-    grantedWrite: relevantScopes.includes(scopeAppCreated),
-    requestedGrant: flow.grant_kind,
-  };
 }
 
 export async function refreshAccessToken(
-  env: Partial<Pick<Env, "GOOGLE_CALENDAR_CLIENT_ID" | "GOOGLE_CALENDAR_CLIENT_SECRET" | "CALENDAR_TOKEN_KEY" | "ALLOWED_GOOGLE_HOSTED_DOMAINS">>,
+  env: Partial<Pick<Env, "GOOGLE_CALENDAR_CLIENT_ID" | "GOOGLE_CALENDAR_CLIENT_SECRET" | "CALENDAR_TOKEN_KEY">>,
   connection: Pick<CalendarConnectionRow, "id" | "user_id" | "token_ct" | "key_version">,
   fetcher: typeof fetch = fetch,
 ): Promise<{ accessToken: string; refreshToken: string }> {
@@ -413,7 +474,7 @@ export function slotsOverlappingBusy(slots: SlotInput[], busy: { start: number; 
 }
 
 export async function checkOwnBusySlots(
-  env: Partial<Pick<Env, "DB" | "GOOGLE_CALENDAR_CLIENT_ID" | "GOOGLE_CALENDAR_CLIENT_SECRET" | "CALENDAR_TOKEN_KEY" | "ALLOWED_GOOGLE_HOSTED_DOMAINS">>,
+  env: Partial<Pick<Env, "DB" | "GOOGLE_CALENDAR_CLIENT_ID" | "GOOGLE_CALENDAR_CLIENT_SECRET" | "CALENDAR_TOKEN_KEY">>,
   actor: Actor,
   circle: string,
   slots: SlotInput[],
@@ -499,7 +560,7 @@ export async function deleteDedicatedCalendar(accessToken: string, calendarId: s
 }
 
 export async function disconnectCalendarConnection(
-  env: Partial<Pick<Env, "DB" | "GOOGLE_CALENDAR_CLIENT_ID" | "GOOGLE_CALENDAR_CLIENT_SECRET" | "CALENDAR_TOKEN_KEY" | "ALLOWED_GOOGLE_HOSTED_DOMAINS">>,
+  env: Partial<Pick<Env, "DB" | "GOOGLE_CALENDAR_CLIENT_ID" | "GOOGLE_CALENDAR_CLIENT_SECRET" | "CALENDAR_TOKEN_KEY">>,
   actor: Actor,
   circle: string,
   deleteCalendar: boolean,

@@ -158,7 +158,7 @@ P0 は通常の HTTPS リンクを共有する。利用可能な端末では Web
 ### Google Calendar
 
 - P0：確定予定の Google Calendar 追加リンクと安定 UID の ICS を出力する。
-- P1：OAuth state/PKCE、非機密の最小スコープ分離（空き時間参照 `calendar.freebusy`、自動登録はアプリ専用カレンダー限定の `calendar.app.created`）。初期はログインと同一の大学 Google アカウントに限定。refresh token は AES-256-GCM で暗号化し、鍵は Workers Secrets に保存。解除時は専用カレンダー削除（選択可）と失効を試行し、ローカル接続は即時削除。
+- P1：OAuth state/PKCE、非機密の最小スコープ分離（空き時間参照 `calendar.freebusy`、自動登録はアプリ専用カレンダー限定の `calendar.app.created`）。アプリへのログインは大学 Google アカウントのまま分離し、カレンダー連携は普段使いの個人 Gmail を含む任意の Google アカウントを接続可能。refresh token は AES-256-GCM で暗号化し、鍵は Workers Secrets に保存。解除時は専用カレンダー削除（選択可）と失効を試行し、ローカル接続は即時削除。
 - busy 区間は処理中のみ一時利用して保存せず、メンバー空き人数は同意済み 3 人以上の集計値のみ表示。確定活動から本人の専用カレンダーへの一方向同期とし、既定「不参加以外」（「参加のみ」「オフ」へ変更可）と出欠・変更・中止を尊重する。決定的外部 ID で冪等に作成・更新・取消し、同期失敗で内部の確定を取り消さない。
 
 ### MCP（P2）

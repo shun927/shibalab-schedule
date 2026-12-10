@@ -5,13 +5,17 @@ import { deterministicGoogleEventId } from "../../app/lib/calendar-sync.server";
 import { loadEventImport, saveEventImport } from "../../app/lib/event-import.server";
 import type { EventImportDraft } from "../../app/lib/event-import.server";
 import {
+  completeCalendarOAuth,
   decryptRefreshToken,
   disconnectCalendarConnection,
   encryptRefreshToken,
+  getCalendarConnectionSummary,
   scopeAppCreated,
   scopeFreeBusy,
+  startCalendarOAuth,
   tokenAad,
 } from "../../app/lib/google-calendar.server";
+import { createRequestState } from "../../app/lib/request.server";
 import { enqueueAvailabilityRefresh, listDueJobIds, listPendingJobsForActivity, runDueJobs, runJob } from "../../app/lib/jobs.server";
 import { pollDetail } from "../../app/lib/poll-read.server";
 import { managePoll, savePoll } from "../../app/lib/poll-write.server";
@@ -261,5 +265,160 @@ describe("P1 Google Calendar crypto, Outbox sync, and availability privacy", () 
     const expired = await expireRecords(db);
     expect(expired.sessions).toBe(0);
     expect(await listDueJobIds(db)).toEqual([]); // cleanup job run_after is +30s
+  });
+
+  it("allows connecting a personal Gmail account, incrementally adds scopes, and cleanly switches accounts", async () => {
+    const origin = "https://shibalab-schedule-staging.sk42.workers.dev";
+    const env = calendarEnv(db) as unknown as Env;
+    const actor = fixtureActor(owner);
+    const nextPath = `/c/${circle}/settings`;
+
+    // Step 1: initial OAuth omits hd, prompts select_account consent, requests openid email + freebusy
+    const startState1 = createRequestState(new Request(`${origin}/auth/google-calendar/start`, { method: "POST" }), env, origin, "req-1");
+    const authUrl1 = new URL(await startCalendarOAuth(startState1, actor, circle, "freebusy", nextPath));
+    expect(authUrl1.searchParams.get("hd")).toBeNull();
+    expect(authUrl1.searchParams.get("prompt")).toBe("select_account consent");
+    expect(authUrl1.searchParams.get("scope")).toContain("email");
+    expect(authUrl1.searchParams.get("scope")).toContain(scopeFreeBusy);
+    const rawState1 = authUrl1.searchParams.get("state")!;
+
+    const oauthFetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return Response.json({
+          access_token: "ya29.personal-1",
+          refresh_token: "1//personal-refresh-1",
+          id_token: "mock-id-token-personal",
+          scope: `openid email ${scopeFreeBusy}`,
+        });
+      }
+      return new Response("unexpected", { status: 500 });
+    }) as typeof fetch;
+
+    const cbState1 = createRequestState(
+      new Request(`${origin}/auth/google-calendar/callback?state=${encodeURIComponent(rawState1)}&code=code-1`, {
+        headers: { Cookie: `__Host-gcal-flow=${rawState1}` },
+      }),
+      env,
+      origin,
+      "req-2",
+    );
+    const res1 = await completeCalendarOAuth(cbState1, actor, {
+      fetcher: oauthFetch,
+      verifyIdToken: async () => ({ sub: "personal-gmail-sub-1", email: "shibalab.member@gmail.com" }),
+    });
+    expect(res1).toEqual({
+      ok: true,
+      nextPath,
+      grantedFreeBusy: true,
+      grantedWrite: false,
+      requestedGrant: "freebusy",
+    });
+
+    const summary1 = await getCalendarConnectionSummary(db, actor, circle);
+    expect(summary1?.accountLabel).toBe("shibalab.member@gmail.com");
+    expect(summary1?.hasFreeBusy).toBe(true);
+    expect(summary1?.hasWrite).toBe(false);
+
+    // Step 2: incremental write grant sets login_hint and merges scopes on the same personal Gmail
+    const startState2 = createRequestState(new Request(`${origin}/auth/google-calendar/start`, { method: "POST" }), env, origin, "req-3");
+    const authUrl2 = new URL(await startCalendarOAuth(startState2, actor, circle, "write", nextPath));
+    expect(authUrl2.searchParams.get("login_hint")).toBe("shibalab.member@gmail.com");
+    expect(authUrl2.searchParams.get("prompt")).toBe("consent");
+    const rawState2 = authUrl2.searchParams.get("state")!;
+
+    const writeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return Response.json({
+          access_token: "ya29.personal-2",
+          id_token: "mock-id-token-personal",
+          scope: `openid email ${scopeFreeBusy} ${scopeAppCreated}`,
+        });
+      }
+      if (url.endsWith("/calendar/v3/calendars") && init?.method === "POST") {
+        return Response.json({ id: "dedicated-personal-cal" });
+      }
+      return new Response("unexpected", { status: 500 });
+    }) as typeof fetch;
+
+    const cbState2 = createRequestState(
+      new Request(`${origin}/auth/google-calendar/callback?state=${encodeURIComponent(rawState2)}&code=code-2`, {
+        headers: { Cookie: `__Host-gcal-flow=${rawState2}` },
+      }),
+      env,
+      origin,
+      "req-4",
+    );
+    const res2 = await completeCalendarOAuth(cbState2, actor, {
+      fetcher: writeFetch,
+      verifyIdToken: async () => ({ sub: "personal-gmail-sub-1", email: "shibalab.member@gmail.com" }),
+    });
+    expect(res2.ok).toBe(true);
+
+    const summary2 = await getCalendarConnectionSummary(db, actor, circle);
+    expect(summary2?.hasFreeBusy).toBe(true);
+    expect(summary2?.hasWrite).toBe(true);
+    expect(summary2?.syncCalendarId).toBe("dedicated-personal-cal");
+    expect(summary2?.syncMode).toBe("not_declined");
+
+    // Step 3: switching to another Google account revokes old token and does not leak old scopes/calendarId
+    const startState3 = createRequestState(new Request(`${origin}/auth/google-calendar/start`, { method: "POST" }), env, origin, "req-5");
+    const authUrl3 = new URL(await startCalendarOAuth(startState3, actor, circle, "freebusy", nextPath));
+    const rawState3 = authUrl3.searchParams.get("state")!;
+    let revoked = false;
+    const switchFetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("oauth2.googleapis.com/token")) {
+        return Response.json({
+          access_token: "ya29.other-1",
+          refresh_token: "1//other-refresh-1",
+          id_token: "mock-id-token-other",
+          scope: `openid email ${scopeFreeBusy}`,
+        });
+      }
+      if (url.includes("oauth2.googleapis.com/revoke")) {
+        revoked = true;
+        return new Response(null, { status: 200 });
+      }
+      return new Response("unexpected", { status: 500 });
+    }) as typeof fetch;
+
+    const cbState3 = createRequestState(
+      new Request(`${origin}/auth/google-calendar/callback?state=${encodeURIComponent(rawState3)}&code=code-3`, {
+        headers: { Cookie: `__Host-gcal-flow=${rawState3}` },
+      }),
+      env,
+      origin,
+      "req-6",
+    );
+    const res3 = await completeCalendarOAuth(cbState3, actor, {
+      fetcher: switchFetch,
+      verifyIdToken: async () => ({ sub: "another-gmail-sub-2", email: "second.account@gmail.com" }),
+    });
+    expect(res3.ok).toBe(true);
+    expect(revoked).toBe(true);
+
+    const summary3 = await getCalendarConnectionSummary(db, actor, circle);
+    expect(summary3?.accountLabel).toBe("second.account@gmail.com");
+    expect(summary3?.hasFreeBusy).toBe(true);
+    expect(summary3?.hasWrite).toBe(false);
+    expect(summary3?.syncCalendarId).toBeNull();
+    expect(summary3?.syncMode).toBe("off");
+
+    // Step 4: cancelled consent returns to settings with cancelled reason
+    const startState4 = createRequestState(new Request(`${origin}/auth/google-calendar/start`, { method: "POST" }), env, origin, "req-7");
+    const authUrl4 = new URL(await startCalendarOAuth(startState4, actor, circle, "write", nextPath));
+    const rawState4 = authUrl4.searchParams.get("state")!;
+    const cbState4 = createRequestState(
+      new Request(`${origin}/auth/google-calendar/callback?state=${encodeURIComponent(rawState4)}&error=access_denied`, {
+        headers: { Cookie: `__Host-gcal-flow=${rawState4}` },
+      }),
+      env,
+      origin,
+      "req-8",
+    );
+    const res4 = await completeCalendarOAuth(cbState4, actor);
+    expect(res4).toEqual({ ok: false, nextPath, reason: "cancelled" });
   });
 });

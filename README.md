@@ -41,7 +41,7 @@ Cloudflare Workers + D1（SQLite）のフルマネージド構成で動作し、
 - **確定予定と Google Calendar 連携**
   - 確定後の出欠管理（参加・不参加・未回答）
   - Google Calendar へのワンクリック追加、および更新・中止に追従する `.ics` 出力
-  - 任意の Google Calendar 連携（大学 Google アカウント限定・非機密の最小スコープ分離）：
+  - 任意の Google Calendar 連携（個人 Gmail を含む普段使いの Google アカウントに対応・非機密の最小スコープ分離）：
     - `calendar.freebusy` による主催者の重複候補照合と、同意済み 3 人以上のメンバー空き人数集計（予定名は読み取らず、生の busy 区間は保存しない）
     - `calendar.app.created` によるアプリ専用カレンダー「ShibaLab Schedule」への確定・変更・中止・出欠の一方向 Outbox 自動同期
 - **招待制アクセス制御**

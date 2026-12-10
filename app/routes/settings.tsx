@@ -18,18 +18,23 @@ export async function loader({ context, params, request }: Route.LoaderArgs) {
   const { state, circle, actor } = await membership(context, params.circleId);
   const connection = await getCalendarConnectionSummary(state.env.DB, actor, circle.id);
   const query = new URL(request.url).searchParams;
-  const calendarBanner = query.get("calendar") === "connected"
+  const calendarParam = query.get("calendar");
+  const calendarBanner = calendarParam === "connected"
     ? "Google カレンダーを接続しました。"
-    : query.get("calendar") === "error"
-      ? "Google カレンダーを接続できませんでした。大学 Google アカウントで再度お試しください。"
-      : undefined;
+    : calendarParam === "cancelled"
+      ? "Google カレンダーの接続をキャンセルしました。"
+      : calendarParam === "denied"
+        ? "必要なカレンダー権限が許可されなかったため接続を完了できませんでした。許可にチェックを入れて再度お試しください。"
+        : calendarParam === "error"
+          ? "Google カレンダーを接続できませんでした。しばらくしてから再度お試しください。"
+          : undefined;
   return {
     circle,
     connection,
     calendarConfigured: calendarOAuthConfigured(state.env),
     inAppBrowser: isInAppWebView(request.headers.get("User-Agent")),
     calendarBanner,
-    calendarBannerIsError: query.get("calendar") === "error",
+    calendarBannerIsError: calendarParam === "error" || calendarParam === "denied",
   };
 }
 
@@ -79,7 +84,7 @@ export default function Settings({ loaderData, actionData }: Route.ComponentProp
     <section className="panel form-panel stack compact" aria-labelledby="gcal-heading">
       <h2 id="gcal-heading">Google カレンダー</h2>
       <p className="field-hint">
-        予定名は読み取りません。芝浦工業大学の Google アカウントで、空き・予定ありの判定と専用カレンダー（ShibaLab Schedule）への登録だけに使います。
+        予定名は読み取りません。普段使っている Google アカウント（個人 Gmail も可）を接続でき、空き・予定ありの判定と専用カレンダー（ShibaLab Schedule）への登録だけに使います。
       </p>
 
       {inAppBrowser && <p className="feedback">
