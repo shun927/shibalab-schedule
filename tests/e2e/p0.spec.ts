@@ -188,8 +188,24 @@ test("approves an invited member and takes a 30-candidate guest poll through ICS
   await expect(page.getByRole("status").filter({ hasText: "リンクをコピーしました" })).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(guestURL);
 
-  const guest = await browser.newContext({ viewport: { width: 320, height: 700 }, timezoneId: "Pacific/Honolulu" });
+  const guest = await browser.newContext({
+    viewport: { width: 320, height: 700 },
+    timezoneId: "Pacific/Honolulu",
+    colorScheme: "dark",
+    userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36 Line/14.9.0",
+  });
   try {
+    // Verify Discord/LINE crawlers receive OGP summary with noindex and no-store.
+    for (const ua of ["Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)", "facebookexternalhit/1.1;line-poker/1.0"]) {
+      const crawler = await guest.request.get(guestURL, { headers: { "User-Agent": ua } });
+      expect(crawler.status()).toBe(200);
+      expect(crawler.headers()["cache-control"]).toBe("private, no-store");
+      expect(crawler.headers()["referrer-policy"]).toBe("no-referrer");
+      const html = await crawler.text();
+      expect(html).toContain('property="og:title" content="学内展示 の日程調整"');
+      expect(html).toContain("ほか29件");
+      expect(html).toContain('name="robots" content="noindex, nofollow"');
+    }
     // The browser widget and Siteverify transport return Cloudflare's documented test values.
     await guest.route(/https:\/\/challenges\.cloudflare\.com\/turnstile\/v0\/api\.js\?render=explicit(?:&|$)/, route => route.fulfill({ contentType: "application/javascript", body: `
       window.turnstile = {
@@ -206,6 +222,15 @@ test("approves an invited member and takes a 30-candidate guest poll through ICS
     const ogDesc = await guestPage.locator('meta[property="og:description"]').getAttribute("content");
     expect(ogDesc).toContain("ほか29件");
     expect(ogDesc).toContain("締切");
+    // Even under dark OS preference in a mobile WebView UA, light-only styling must hold.
+    const themeCheck = await guestPage.evaluate(() => ({
+      colorScheme: getComputedStyle(document.documentElement).colorScheme,
+      bodyBg: getComputedStyle(document.body).backgroundColor,
+      bodyColor: getComputedStyle(document.body).color,
+    }));
+    expect(themeCheck.colorScheme).toContain("light");
+    expect(themeCheck.bodyBg).toBe("rgb(255, 255, 255)");
+    expect(themeCheck.bodyColor).toBe("rgb(22, 22, 21)");
     expect(await guestPage.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
     await expect(guestPage.locator("fieldset")).toHaveCount(30);
     await expect(guestPage.locator("h2 > time")).toHaveCount(2);
@@ -216,6 +241,11 @@ test("approves an invited member and takes a 30-candidate guest poll through ICS
     const firstChoiceRows = await guestPage.locator("fieldset").first().locator("label").evaluateAll(labels =>
       labels.map(label => label.getBoundingClientRect().top));
     expect(new Set(firstChoiceRows).size).toBe(1);
+    // Text enlargement (150%) at 390px must not introduce horizontal scrolling or hide submission.
+    await guestPage.addStyleTag({ content: "html { font-size: 150% !important; }" });
+    expect(await guestPage.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await expect(send).toBeInViewport();
+    await guestPage.addStyleTag({ content: "html { font-size: 100% !important; }" });
     await guestPage.setViewportSize({ width: 320, height: 700 });
     const csrf = await guestPage.locator('input[name="csrf"]').inputValue();
     const crossSite = await guestPage.request.post(guestURL, { form: { csrf, name: "拒否テスト" },
