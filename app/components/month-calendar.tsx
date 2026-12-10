@@ -3,6 +3,7 @@ import jaLocale from "@fullcalendar/core/locales/ja";
 import luxonPlugin from "@fullcalendar/luxon3";
 import FullCalendar from "@fullcalendar/react";
 import { DateTime } from "luxon";
+import type { KeyboardEvent, MouseEvent } from "react";
 import { useNavigate } from "react-router";
 import type { MonthEntry } from "../routes/calendar";
 import { dateKey, localDate, zone } from "../lib/schedule";
@@ -36,15 +37,18 @@ export default function MonthCalendar({ date, entries, toDay, back }: {
       }}
       dayCellClassNames={info => cellDateKey(info.date) === date ? ["selected-date"] : []}
       dayCellContent={info => {
+        // FullCalendar already wraps this content in its own <a class="fc-daygrid-day-number">, so the date link is a role="link" span.
         const day = cellDateKey(info.date);
-        return <a className="calendar-date" href={toDay(day)} aria-current={day === date ? "date" : undefined}
-          aria-label={localDate(day).toFormat("yyyy年M月d日 (ccc)")}
-          onClick={event => {
-            if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
-              event.preventDefault();
-              void navigate(toDay(day));
-            }
-          }}>{info.dayNumberText.replace(/日$/, "")}</a>;
+        const href = toDay(day);
+        const follow = (event: MouseEvent | KeyboardEvent) => {
+          event.preventDefault();
+          if (event.ctrlKey || event.metaKey || event.shiftKey || ("button" in event && event.button === 1)) window.open(href, "_blank", "noopener");
+          else void navigate(href);
+        };
+        return <span className="calendar-date" role="link" tabIndex={0} aria-current={day === date ? "date" : undefined}
+          aria-label={localDate(day).toFormat("yyyy年M月d日 (ccc)")} onClick={follow}
+          onAuxClick={event => { if (event.button === 1) follow(event); }}
+          onKeyDown={event => { if (event.key === "Enter") follow(event); }}>{info.dayNumberText.replace(/日$/, "")}</span>;
       }}
       eventClick={info => {
         if (!info.event.url || info.jsEvent.ctrlKey || info.jsEvent.metaKey || info.jsEvent.shiftKey || info.jsEvent.altKey) return;
