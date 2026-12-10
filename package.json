@@ -31,18 +31,18 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "1.70.2",
+    "@cloudflare/vite-plugin": "1.72.1",
     "@playwright/test": "1.65.1",
     "@react-router/dev": "8.5.3",
     "@types/luxon": "^3.7.1",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
-    "miniflare": "5.20261129.0-beta",
+    "miniflare": "5.20261207.1",
     "typescript": "^5.9.3",
     "vite": "8.4.0",
     "vitest": "5.1.2",
-    "wrangler": "4.170.0"
+    "wrangler": "4.172.1"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
