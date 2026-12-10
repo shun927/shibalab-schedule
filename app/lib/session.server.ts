@@ -35,6 +35,26 @@ export async function startSession(state: RequestState, identity: { sub: string;
   state.writeCookie(sessionCookie(state), token, "/", lifetime / 1000);
 }
 
+const devSub = "local-dev";
+const devCircle = "00000000-0000-4000-8000-00000000d001";
+
+/**
+ * Development-only sign-in that skips Google: signs in a fixed local profile as owner of a local circle.
+ * `APP_ENV=development` only accepts loopback origins (see resolveRuntimeConfig), so this never runs on staging or production.
+ */
+export async function startDevSession(state: RequestState) {
+  const domain = configuredDomains(state.env.ALLOWED_GOOGLE_HOSTED_DOMAINS)[0];
+  if (state.env.APP_ENV !== "development" || !domain) throw new Response(null, { status: 404 });
+  await startSession(state, { sub: devSub, domain, name: "ローカル開発者" });
+  const db = state.env.DB;
+  await runQuery(db.batch([
+    db.prepare("insert into circles (id, name) values (?, 'ShibaLab（ローカル）') on conflict (id) do nothing").bind(devCircle),
+    db.prepare(`insert into memberships (circle_id, user_id, display_name, role, status)
+      select ?, p.id, 'ローカル開発者', 'owner', 'active' from profiles p where p.google_sub = ?
+      on conflict (circle_id, user_id) do nothing`).bind(devCircle, devSub),
+  ]));
+}
+
 export async function endSession(state: RequestState) {
   const token = state.cookies.get(sessionCookie(state));
   if (validToken(token)) {
