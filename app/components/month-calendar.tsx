@@ -19,7 +19,7 @@ export default function MonthCalendar({ date, entries, toDay, back }: {
   const kindLabels = { activity: "確定予定", event: "イベント・会期", candidate: "調整候補", deadline: "締切" };
   return <div onClick={event => {
     const target = event.target as HTMLElement;
-    if (target.closest("a, button, .fc-event, .fc-more-link")) return;
+    if (target.closest("a, button, .fc-event, .fc-more-link, .fc-popover")) return;
     const cell = target.closest<HTMLElement>("[data-date]");
     const cellDate = cell?.dataset.date;
     if (cellDate) void navigate(toDay(cellDate));
@@ -47,6 +47,7 @@ export default function MonthCalendar({ date, entries, toDay, back }: {
         };
         return <span className="calendar-date" role="link" tabIndex={0} aria-current={day === date ? "date" : undefined}
           aria-label={localDate(day).toFormat("yyyy年M月d日 (ccc)")} onClick={follow}
+          onMouseDown={event => { if (event.button === 1) event.preventDefault(); }}
           onAuxClick={event => { if (event.button === 1) follow(event); }}
           onKeyDown={event => { if (event.key === "Enter") follow(event); }}>{info.dayNumberText.replace(/日$/, "")}</span>;
       }}
