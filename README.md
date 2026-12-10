@@ -73,6 +73,16 @@ Cloudflare Workers + D1（SQLite）のフルマネージド構成で動作し、
 - Node.js 24（`>=22.22.0`）
 - pnpm `10.34.9`
 
+pnpm が未導入の場合は、`package.json` の `packageManager` に合わせて次のいずれかで導入してください。
+
+```sh
+# 推奨（CI と同じ方法）
+npm install --global pnpm@10.34.9
+pnpm --version
+```
+
+Corepack を使う場合は `corepack enable`（Node.js 25 以降では事前に `npm install --global corepack` が必要）、グローバル導入せずに実行する場合は `npx pnpm@10.34.9 <command>` も利用できます。
+
 ### 1. 依存関係のインストール
 
 ```sh
@@ -103,7 +113,7 @@ pnpm dev
 
 起動後、`http://127.0.0.1:5173` でアクセスできます。初回オーナーの登録手順は [Cloudflare 版のリリースと運用](docs/operations.md#初回オーナー) を参照してください。
 
-`APP_ENV=development`（`wrangler.jsonc` の既定値）では、ログイン画面に「開発用ログイン（ローカル専用）」が表示されます。Google OAuth を設定しなくても、固定のローカル開発者として `.dev.vars` の `ALLOWED_GOOGLE_HOSTED_DOMAINS` の先頭ドメインでログインし、ローカル用サークル「ShibaLab（ローカル）」のオーナーになります。staging・production では表示されず、直接送信しても 404 になります。
+`APP_ENV=development`（`wrangler.jsonc` の既定値）かつ `.dev.vars` に `ALLOWED_GOOGLE_HOSTED_DOMAINS` が設定されている場合、ログイン画面に「開発用ログイン（ローカル専用）」が表示されます。Google OAuth を設定しなくても、固定のローカル開発者として `ALLOWED_GOOGLE_HOSTED_DOMAINS` の先頭ドメインでログインし、ローカル用サークル「ShibaLab（ローカル）」のオーナーになります（ローカルの所属状態などを初期化したい場合は `.wrangler/state` を削除して再マイグレーションしてください）。staging・production では表示されず、直接送信しても 404 になります。
 
 ## テスト・検証
 
