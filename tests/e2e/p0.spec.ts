@@ -428,16 +428,58 @@ test("renders desktop month calendar in JST without off-by-one dates and keeps f
   await page.setViewportSize({ width: 1280, height: 800 });
   const initialDay = "2026-12-10";
   const targetDay = "2026-12-15";
+  const keyboardDay = "2026-12-16";
   const labelFor = (iso: string) => DateTime.fromISO(iso, { zone: "Asia/Tokyo", locale: "ja-JP" }).toFormat("yyyy年M月d日 (ccc)");
+  const cspErrors: string[] = [];
+  page.on("console", message => {
+    if (message.type() === "error" && message.text().includes("Content Security Policy")) cspErrors.push(message.text());
+  });
+
+  // Create 3 events on targetDay so FullCalendar renders the "+N件" popover (dayMaxEvents=2).
+  for (const title of ["展示テスト1", "展示テスト2", "展示テスト3"]) {
+    await page.goto(`/c/${circle}/events/new?date=${targetDay}`);
+    await page.getByLabel("タイトル").fill(title);
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(page.getByRole("heading", { name: title })).toBeVisible();
+  }
 
   await page.goto(`/c/${circle}?date=${initialDay}`);
   await expect(page.locator(".fc")).toBeVisible();
+  await expect(page.locator(".fc a a")).toHaveCount(0);
   const initialLink = page.getByRole("link", { name: labelFor(initialDay), exact: true });
   await expect(initialLink).toHaveAttribute("aria-current", "date");
+
+  // Open the "+N件" popover, verify close icon renders without CSP errors, and ensure closing does not navigate to targetDay.
+  const moreLink = page.locator(`.fc-daygrid-day[data-date="${targetDay}"] .fc-more-link`);
+  await expect(moreLink).toBeVisible();
+  await moreLink.click();
+  const popover = page.locator(".fc-popover");
+  await expect(popover).toBeVisible();
+  const closeButton = popover.locator(".fc-popover-close");
+  await expect(closeButton).toBeVisible();
+  const closeBox = await closeButton.boundingBox();
+  expect(closeBox?.width).toBeGreaterThan(0);
+  expect(closeBox?.height).toBeGreaterThan(0);
+  await closeButton.click();
+  await expect(popover).toHaveCount(0);
+  await expect(page).toHaveURL(new RegExp(`date=${initialDay}`));
+
+  // Escape also closes the popover.
+  await moreLink.click();
+  await expect(popover).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(popover).toHaveCount(0);
+
   const targetLink = page.getByRole("link", { name: labelFor(targetDay), exact: true });
   await targetLink.click();
   await expect(page).toHaveURL(new RegExp(`date=${targetDay}`));
   await expect(page.getByRole("link", { name: labelFor(targetDay), exact: true })).toHaveAttribute("aria-current", "date");
+
+  const keyboardLink = page.getByRole("link", { name: labelFor(keyboardDay), exact: true });
+  await keyboardLink.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(new RegExp(`date=${keyboardDay}`));
+  await expect(page.getByRole("link", { name: labelFor(keyboardDay), exact: true })).toHaveAttribute("aria-current", "date");
 
   const deadlineFilter = page.getByRole("checkbox", { name: "締切" });
   await deadlineFilter.uncheck();
@@ -445,6 +487,31 @@ test("renders desktop month calendar in JST without off-by-one dates and keeps f
   await expect(deadlineFilter).not.toBeChecked();
   await page.getByRole("link", { name: "カレンダー", exact: true }).click();
   await expect(deadlineFilter).toBeChecked();
+  expect(cspErrors).toEqual([]);
+});
+
+test("signs in with local dev login in development and enforces CSRF", async ({ browser }) => {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.goto("/login");
+    const csrf = await page.locator('input[name="csrf"]').first().inputValue();
+    const crossSite = await page.request.post("/login", {
+      form: { csrf, intent: "dev", next: "/" },
+      headers: { Origin: "https://evil.example", "Sec-Fetch-Site": "cross-site" },
+    });
+    expect(crossSite.status()).toBe(403);
+
+    await page.getByRole("button", { name: "開発用ログイン（ローカル専用）" }).click();
+    await expect(page).toHaveURL(`${origin}/c/00000000-0000-4000-8000-00000000d001`);
+    await expect(page.getByText("ShibaLab（ローカル）")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "カレンダー" })).toBeVisible();
+
+    await page.goto("/c/00000000-0000-4000-8000-00000000d001/settings");
+    await page.getByRole("button", { name: "ログアウト" }).click();
+    await expect(page.getByRole("heading", { name: "ログイン" })).toBeVisible();
+    expect((await context.cookies()).some(cookie => cookie.name === "shibalab-session")).toBe(false);
+  } finally { await context.close(); }
 });
 
 test("uses the unified add menu, minimal event form, and calendar multi-pick poll creation", async ({ page }) => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createRequestState, csrfForDocument, readForm } from "../../app/lib/request.server";
 import { resolveRuntimeConfig } from "../../app/lib/runtime-config.server";
+import { devLoginEnabled, startDevSession } from "../../app/lib/session.server";
 
 const production = {
   APP_ENV: "production", APP_ORIGIN: "https://schedule.example.test",
@@ -63,5 +64,32 @@ describe("HTML form requests", () => {
     const form = readForm(state);
     expect(readForm(state)).toBe(form);
     expect(Object.fromEntries(await form)).toEqual({ name: "ゲスト" });
+  });
+});
+
+describe("development-only login guard", () => {
+  const unavailable = [
+    { label: "staging", env: { APP_ENV: "staging", ALLOWED_GOOGLE_HOSTED_DOMAINS: "university.example.test" } },
+    { label: "production", env: { APP_ENV: "production", ALLOWED_GOOGLE_HOSTED_DOMAINS: "university.example.test" } },
+    { label: "unset APP_ENV", env: { APP_ENV: "", ALLOWED_GOOGLE_HOSTED_DOMAINS: "university.example.test" } },
+    { label: "case-mismatched Development", env: { APP_ENV: "Development", ALLOWED_GOOGLE_HOSTED_DOMAINS: "university.example.test" } },
+    { label: "development without domains", env: { APP_ENV: "development", ALLOWED_GOOGLE_HOSTED_DOMAINS: " , " } },
+  ];
+
+  it("enables dev login only when APP_ENV is development and a hosted domain is configured", () => {
+    expect(devLoginEnabled({ APP_ENV: "development", ALLOWED_GOOGLE_HOSTED_DOMAINS: "university.example.test" })).toBe(true);
+    for (const item of unavailable) expect(devLoginEnabled(item.env), item.label).toBe(false);
+  });
+
+  it.each(unavailable)("returns 404 without touching D1 or setting cookies for $label", async ({ env }) => {
+    const stubEnv = {
+      ...env,
+      DB: { prepare() { throw new Error("startDevSession must not access D1 when disabled"); } },
+    } as unknown as Env;
+    const state = createRequestState(new Request(`${production.APP_ORIGIN}/login`, { method: "POST" }), stubEnv, production.APP_ORIGIN, "dev-guard-test");
+    const response: unknown = await startDevSession(state).catch(error => error);
+    if (!(response instanceof Response)) throw new Error("Expected a 404 Response");
+    expect(response.status).toBe(404);
+    expect(state.headers.getSetCookie()).toEqual([]);
   });
 });

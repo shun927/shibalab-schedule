@@ -5,14 +5,14 @@ import { Form } from "../components/form";
 import { verifiedUser } from "../lib/access.server";
 import { googleConfigured, googleStart, safeNext } from "../lib/google.server";
 import { readForm, requestContext } from "../lib/request.server";
-import { startDevSession } from "../lib/session.server";
+import { devLoginEnabled, startDevSession } from "../lib/session.server";
 
 export async function loader({ context, request }: Route.LoaderArgs) {
   const state = context.get(requestContext);
   const params = new URL(request.url).searchParams;
   const next = safeNext(params.get("next"));
   if (await verifiedUser(state)) throw redirect(next);
-  return { ready: googleConfigured(state), devLogin: state.env.APP_ENV === "development", next, failed: params.has("failed") };
+  return { ready: googleConfigured(state), devLogin: devLoginEnabled(state.env), next, failed: params.has("failed") };
 }
 
 export async function action({ context }: Route.ActionArgs) {

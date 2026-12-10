@@ -6,6 +6,8 @@ import { acceptInvite, activeMembership, createInvite, updateMember } from "../.
 import { guestPoll, pollDetail } from "../../app/lib/poll-read.server";
 import { managePoll, savePoll } from "../../app/lib/poll-write.server";
 import { expireRecords } from "../../app/lib/retention.server";
+import { createRequestState } from "../../app/lib/request.server";
+import { sessionUser, startDevSession } from "../../app/lib/session.server";
 import { guestVote, memberVote } from "../../app/lib/vote.server";
 import { anotherCircle, circle, fixtureActor, foreign, owner, student, testDatabase } from "../support/database";
 
@@ -322,5 +324,42 @@ describe("P0 with D1 migrations", () => {
     await expect(getActivity(db, peer, circle, activity)).resolves.toMatchObject({ attendance: "going", starts_at: slot.starts_at, cancelled_at: null });
     await updateActivity(db, admin, circle, activity, move);
     await expect(getActivity(db, admin, circle, activity)).resolves.toMatchObject({ can_manage: true, starts_at: move.start });
+  });
+
+  it("signs in the local dev owner atomically, reuses the profile on re-login, and preserves suspended state", async () => {
+    const devOrigin = "http://127.0.0.1:5173";
+    const devCircleId = "00000000-0000-4000-8000-00000000d001";
+    const env = { APP_ENV: "development", ALLOWED_GOOGLE_HOSTED_DOMAINS: "shibalab.test", DB: db } as unknown as Env;
+    const stateFor = (cookie?: string) => createRequestState(
+      new Request(`${devOrigin}/login`, { method: "POST", headers: cookie ? { Cookie: cookie } : undefined }),
+      env, devOrigin, "dev-login-integration",
+    );
+
+    const first = stateFor();
+    await startDevSession(first);
+    const firstCookie = first.headers.getSetCookie()[0].split(";", 1)[0];
+    expect(firstCookie).toMatch(/^shibalab-session=[\w-]{43}$/);
+    const user1 = await sessionUser(stateFor(firstCookie));
+    expect(user1).toMatchObject({ name: "ローカル開発者" });
+    await expect(activeMembership(db, user1!, devCircleId)).resolves.toMatchObject({ role: "owner", status: "active" });
+
+    // Re-login rotates the session and reuses the same profile/membership without creating duplicates.
+    const second = stateFor(firstCookie);
+    await startDevSession(second);
+    const secondCookie = second.headers.getSetCookie()[0].split(";", 1)[0];
+    expect(secondCookie).not.toBe(firstCookie);
+    await expect(sessionUser(stateFor(firstCookie))).resolves.toBeNull();
+    const user2 = await sessionUser(stateFor(secondCookie));
+    expect(user2?.id).toBe(user1!.id);
+    expect(await db.prepare("select count(*) n from profiles where google_sub = 'local-dev'").first("n")).toBe(1);
+    expect(await db.prepare("select count(*) n from memberships where circle_id = ?").bind(devCircleId).first("n")).toBe(1);
+
+    // Suspending the dev membership locally is preserved on subsequent dev logins.
+    await db.prepare("update memberships set status = 'suspended' where circle_id = ? and user_id = ?").bind(devCircleId, user2!.id).run();
+    const third = stateFor(secondCookie);
+    await startDevSession(third);
+    const thirdCookie = third.headers.getSetCookie()[0].split(";", 1)[0];
+    const user3 = await sessionUser(stateFor(thirdCookie));
+    await expect(activeMembership(db, user3!, devCircleId)).resolves.toBeNull();
   });
 });
