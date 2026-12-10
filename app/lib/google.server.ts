@@ -21,11 +21,12 @@ function googleCredentials(state: RequestState) {
 export function googleConfigured(state: RequestState) { return googleCredentials(state) !== null; }
 
 const invitePath = /^\/invite\/[\w-]{43}$/;
+const guestPath = /^\/p\/[\w-]{43}$/;
 const circlePath = /^\/c\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}(?:\/[\w-]+)*\/?$/i;
 const nextBase = "https://next.invalid";
 
 /**
- * Accepts only same-origin paths the app can return to after login: an invite link or a page inside a circle.
+ * Accepts only same-origin paths the app can return to after login: an invite link, a guest poll link, or a page inside a circle.
  * The value must already be in the URL parser's normalized form, so dot segments, encoded dots, backslashes,
  * protocol-relative URLs and fragments are all rejected instead of being rewritten.
  */
@@ -34,7 +35,7 @@ export function safeNext(value: string | null | undefined) {
   let url: URL;
   try { url = new URL(value, nextBase); } catch { return "/"; }
   if (url.origin !== nextBase || url.hash || `${url.pathname}${url.search}` !== value) return "/";
-  if (invitePath.test(url.pathname) && !url.search) return value;
+  if ((invitePath.test(url.pathname) || guestPath.test(url.pathname)) && !url.search) return value;
   return circlePath.test(url.pathname) ? value : "/";
 }
 

@@ -218,6 +218,14 @@ test("approves an invited member and takes a 30-candidate guest poll through ICS
     ` }));
     const guestPage = await guest.newPage();
     await guestPage.goto(guestURL);
+    await expect(guestPage.locator(".public-top .header-status-chip")).toHaveText("ゲスト");
+    await expect(guestPage.locator(".guest-account-bar")).toContainText("登録不要で回答できます");
+    await expect(guestPage.locator(".guest-account-bar").getByRole("link", { name: "ログイン" }))
+      .toHaveAttribute("href", `/login?${new URLSearchParams({ next: new URL(guestURL).pathname })}`);
+    const pollId = new URL(pollURL).pathname.split("/").pop()!;
+    const guestHtml = await guestPage.content();
+    expect(guestHtml).not.toContain(circle);
+    expect(guestHtml).not.toContain(pollId);
     expect(await guestPage.locator('meta[property="og:title"]').getAttribute("content")).toBe("学内展示 の日程調整");
     const ogDesc = await guestPage.locator('meta[property="og:description"]').getAttribute("content");
     expect(ogDesc).toContain("ほか29件");
@@ -272,6 +280,7 @@ test("approves an invited member and takes a 30-candidate guest poll through ICS
     await send.click();
     await expect(guestPage.getByRole("heading", { name: "回答を送信しました" })).toBeFocused();
     await expect(guestPage.getByText("30件中2件回答済み")).toBeVisible();
+    await expect(guestPage.getByText("このブラウザから開き直すと締切まで変更できます。")).toBeVisible();
     await expect(guestPage.locator("fieldset")).toHaveCount(0);
     await guestPage.goto(guestURL);
     await expect(guestPage.getByRole("heading", { name: "回答済み" })).toBeVisible();
@@ -288,7 +297,14 @@ test("approves an invited member and takes a 30-candidate guest poll through ICS
     await expect(first.getByRole("radio", { name: "未定" })).toBeChecked();
   } finally { await guest.close(); }
 
-  await page.goto(pollURL);
+  // A signed-in active member opening /p/:token sees their logged-in status and a direct link to the member poll page.
+  await page.goto(guestURL);
+  await expect(page.locator(".public-top .header-status-chip.is-logged-in")).toContainText("ログイン中 · サークル管理者");
+  const memberPollLink = page.getByRole("link", { name: "メンバー画面で回答" });
+  await expect(memberPollLink).toBeVisible();
+  await expect(memberPollLink).toHaveAttribute("href", new URL(pollURL).pathname);
+  await memberPollLink.click();
+  await expect(page).toHaveURL(pollURL);
   await expect(page.getByText("ゲスト回答 1人")).toBeVisible();
   await page.getByText("調整の管理", { exact: true }).click();
   await expect(page.getByRole("button", { name: "リンクを再発行" })).toBeVisible();
@@ -597,14 +613,20 @@ test("uses the unified add menu, minimal event form, and calendar multi-pick pol
   await page.getByRole("button", { name: "元に戻す" }).click();
   await expect(page.locator(".slot-item")).toHaveCount(2);
 
-  // Mobile layout regressions: single-row bottom tab bar, day panel visible without scroll, and no input overflow.
+  // Mobile layout regressions: topbar status, single-row bottom tab bar, day panel visible without scroll, and no overflow.
   await page.setViewportSize({ width: 390, height: 800 });
   await page.goto(`/c/${circle}?date=${iso1}`);
+  const mobileTopbar = page.locator(".mobile-topbar");
+  await expect(mobileTopbar).toBeVisible();
+  await expect(mobileTopbar.getByRole("link", { name: /ログイン中：サークル管理者/ })).toContainText("サークル管理者");
   const navTops = await page.locator(".sidebar nav a").evaluateAll(links =>
     links.map(link => Math.round(link.getBoundingClientRect().top)));
   expect(new Set(navTops).size).toBe(1);
   await expect(page.locator(".day-panel h2")).toBeInViewport();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.setViewportSize({ width: 320, height: 700 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.setViewportSize({ width: 390, height: 800 });
 
   await page.goto(`/c/${circle}/polls/new?date=${iso1}`);
   await page.getByText("詳細設定（メモ・関連イベント・一括作成）", { exact: true }).click();

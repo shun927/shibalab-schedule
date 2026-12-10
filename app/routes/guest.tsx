@@ -9,7 +9,8 @@ import { Turnstile } from "../components/turnstile";
 import { VotingFields } from "../components/voting";
 import { formatInstant, formatSlot, readVotes } from "../lib/schedule";
 import type { Votes } from "../lib/schedule";
-import { guestPoll } from "../lib/poll-read.server";
+import { verifiedUser } from "../lib/access.server";
+import { guestMemberLink, guestPoll } from "../lib/poll-read.server";
 import { formError, randomToken, readForm, requestContext, tokenHash, validToken } from "../lib/request.server";
 import type { RequestState } from "../lib/request.server";
 import { isTurnstileTestKey } from "../lib/runtime-config.server";
@@ -54,14 +55,18 @@ export async function loader({ context, params, request }: Route.LoaderArgs) {
   if (!validToken(params.token)) throw new Response(null, { status: 404 });
   if (!(await state.env.GUEST_READ_LIMIT.limit({ key: clientKey(state) })).success) throw new Response(null, { status: 429 });
   const editing = state.cookies.get(editCookie);
-  const poll = await guestPoll(state.env.DB, await tokenHash(params.token), validToken(editing) ? await tokenHash(editing) : null);
+  const hash = await tokenHash(params.token);
+  const poll = await guestPoll(state.env.DB, hash, validToken(editing) ? await tokenHash(editing) : null);
   if (!poll) throw new Response(null, { status: 404 });
+  const actor = await verifiedUser(state);
+  const memberLink = actor ? await guestMemberLink(state.env.DB, actor.id, hash) : null;
   if (poll.accepting && !validToken(editing)) {
     state.writeCookie(editCookie, randomToken(), `/p/${params.token}`, 90 * 86_400);
   }
   const query = new URL(request.url).searchParams;
   return { poll, sitekey: guestKeysConfigured(state) ? state.env.TURNSTILE_SITE_KEY : null,
-    saved: poll.name !== null && query.get("saved") === "1", editing: query.get("edit") === "1" };
+    saved: poll.name !== null && query.get("saved") === "1", editing: query.get("edit") === "1",
+    memberLink, token: params.token };
 }
 
 export async function action({ context, params }: Route.ActionArgs) {
@@ -126,7 +131,7 @@ export function meta({ loaderData }: Route.MetaArgs) {
   ];
 }
 
-export default function Guest({ loaderData: { poll, sitekey, saved, editing }, actionData }: Route.ComponentProps) {
+export default function Guest({ loaderData: { poll, sitekey, saved, editing, memberLink, token }, actionData }: Route.ComponentProps) {
   const votes = actionData?.votes ?? poll.votes;
   const canRespond = poll.accepting && !!sitekey;
   const showForm = canRespond && (editing || !poll.name || !!actionData?.error);
@@ -154,14 +159,35 @@ export default function Guest({ loaderData: { poll, sitekey, saved, editing }, a
     verification.current?.focus();
   }
 
-  return <PublicPage><section className="public-card guest-card">
+  const loginHref = `/login?${new URLSearchParams({ next: `/p/${token}` })}`;
+  const headerStatus = memberLink
+    ? <a className="header-status-chip is-logged-in" href={memberLink.href}>
+      <span className="status-dot" aria-hidden="true" />
+      <span className="status-name">ログイン中 · {memberLink.displayName}</span>
+    </a>
+    : <span className="header-status-chip">ゲスト</span>;
+
+  return <PublicPage status={headerStatus}><section className="public-card guest-card">
     <h1>{poll.title}</h1>
     {poll.description && <p className="prose-text">{poll.description}</p>}
     <p className="muted">回答締切 <time dateTime={poll.deadline}>{formatInstant(poll.deadline)}</time><span className="tz-note">（日本時間）</span></p>
+    {memberLink ? (
+      <p className="guest-account-bar">
+        <span>ログイン中（{memberLink.displayName}）です。アカウントに記録して集計も見る場合は</span>
+        <a href={memberLink.href}>メンバー画面で回答</a>
+        <span>してください。</span>
+      </p>
+    ) : (
+      <p className="guest-account-bar">
+        <span>登録不要で回答できます（このブラウザに記録され、開き直せば変更できます）。サークルメンバーは</span>
+        <a href={loginHref}>ログイン</a>
+        <span>すると別端末からも確認・変更できます。</span>
+      </p>
+    )}
     <Feedback message={actionData?.error} />
     {poll.name && !showForm && <section className="feedback success stack compact">
       <h2 ref={confirmation} tabIndex={-1}>{saved ? "回答を送信しました" : "回答済み"}</h2>
-      <p>{poll.slots.length}件中{answered}件回答済み</p>
+      <p>{poll.slots.length}件中{answered}件回答済み{canRespond && " · このブラウザから開き直すと締切まで変更できます。"}</p>
       {canRespond && <div><a className="button secondary" href="?edit=1">回答を編集</a></div>}
     </section>}
     {showForm && sitekey && <Form method="post" reloadDocument className="stack guest-form" onChange={updateProgress} onSubmit={checkVerification}>

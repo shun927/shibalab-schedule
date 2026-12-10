@@ -93,3 +93,15 @@ export async function guestPoll(db: D1Database, hash: string, edit: string | nul
   return { ...row, deadline: isoTime(row.deadline), accepting: !!row.accepting,
     slots: (slots.results as SlotRow[]).map(slotTimes), votes: votesBySlot(votes.results as VoteRow[]) };
 }
+
+export async function guestMemberLink(db: D1Database, userId: string, hash: string) {
+  const row = await runQuery(db.prepare(`
+    select p.circle_id, p.id as poll_id, m.display_name
+    from poll_share_links l
+    join polls p on p.id = l.poll_id
+    join memberships m on m.circle_id = p.circle_id and m.user_id = ? and m.status = 'active'
+    where l.token_hash = ? and l.revoked_at is null and l.expires_at > ${dbNow}
+      and (p.published_at is not null or p.created_by = m.user_id or m.role in ('owner', 'admin'))
+  `).bind(userId, hash).first<{ circle_id: string; poll_id: string; display_name: string }>());
+  return row ? { displayName: row.display_name, href: `/c/${row.circle_id}/polls/${row.poll_id}` } : null;
+}

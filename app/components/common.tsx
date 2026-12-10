@@ -10,9 +10,14 @@ export function Brand() {
   </a>;
 }
 
-export function PublicPage({ children }: { children: ReactNode }) {
+export function PublicPage({ children, status }: { children: ReactNode; status?: ReactNode }) {
   return <div className="public-layout">
-    <header className="public-top"><Brand /></header>
+    <header className="public-top">
+      <div className="public-top-inner">
+        <Brand />
+        {status}
+      </div>
+    </header>
     <main id="main" className="public-main">{children}</main>
   </div>;
 }

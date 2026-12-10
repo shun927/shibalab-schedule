@@ -3,7 +3,7 @@ import { getActivity, updateActivity } from "../../app/lib/activities.server";
 import { calendarWindow } from "../../app/lib/calendar.server";
 import { listEvents, saveEvent } from "../../app/lib/events.server";
 import { acceptInvite, activeMembership, createInvite, updateMember } from "../../app/lib/members.server";
-import { guestPoll, pollDetail } from "../../app/lib/poll-read.server";
+import { guestMemberLink, guestPoll, pollDetail } from "../../app/lib/poll-read.server";
 import { managePoll, savePoll } from "../../app/lib/poll-write.server";
 import { expireRecords } from "../../app/lib/retention.server";
 import { createRequestState } from "../../app/lib/request.server";
@@ -76,6 +76,8 @@ describe("P0 with D1 migrations", () => {
     await expect(guestVote(db, share, edit, "上書き不可", { [crypto.randomUUID()]: "yes" })).rejects.toMatchObject({ reason: "invalid_votes" });
     await expect(guestPoll(db, share, null)).resolves.toMatchObject({ name: null, votes: {} });
     await expect(guestPoll(db, share, edit)).resolves.toMatchObject({ name: "ゲスト", votes: { [slots[0].id]: "maybe" } });
+    await expect(guestMemberLink(db, admin.id, share)).resolves.toEqual({ displayName: "サークル管理者", href: `/c/${circle}/polls/${id}` });
+    await expect(guestMemberLink(db, outsider.id, share)).resolves.toBeNull();
     await savePoll(db, admin, circle, id, 1, input, [dates[1], { starts_at: later(55), ends_at: later(56) }]);
     await expect(savePoll(db, admin, circle, id, 1, input, dates)).rejects.toMatchObject({ reason: "poll_changed" });
     await expect(guestPoll(db, share, edit)).resolves.toMatchObject({ votes: {} });
@@ -85,6 +87,7 @@ describe("P0 with D1 migrations", () => {
     await expect(guestVote(db, share, edit, "ゲスト", { [slots[1].id]: "yes" })).rejects.toMatchObject({ reason: "response_unavailable" });
     await managePoll(db, admin, circle, id, "unshare", null);
     await expect(guestPoll(db, share, null)).resolves.toBeNull();
+    await expect(guestMemberLink(db, admin.id, share)).resolves.toBeNull();
   });
 
   it("serializes concurrent finalization and refuses votes once a poll is finalized", async () => {
