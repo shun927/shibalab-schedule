@@ -30,16 +30,20 @@ Cloudflare Workers + D1（SQLite）のフルマネージド構成で動作し、
 - **共有カレンダー（月表示・一覧表示）**
   - 確定予定・イベント／会期・調整候補・回答締切の 4 種別を色と形で区別して表示
   - 種別フィルタによる即時絞り込み、モバイル 1 画面表示と下部タブナビゲーション
-- **イベント・展示情報の共有**
+- **イベント・展示情報の共有（AI 入力補助対応）**
   - 会期・会場・営業時間・休館日・料金・公式リンクの登録と「興味あり」集計
+  - 公開 HTTPS の展示ページ URL から `HTMLRewriter`（JSON-LD / OGP / 本文）＋ Cloudflare Workers AI で下書きを自動抽出（空欄のみ反映・記載あり／推定ラベル・引用根拠表示・SSRF 対策）
   - イベント詳細から会期・営業時間を引き継いでそのまま訪問日の日程調整を作成可能
 - **日程調整とゲスト回答**
-  - カレンダーの日付タップによる 1 タップ候補追加、曜日・期間からの一括生成（最大 30 候補）
-  - 登録不要で回答できるゲスト用共有リンク（LINE・Discord でタイトル・候補・締切の OGP プレビュー表示対応）
+  - カレンダーの日付タップによる 1 タップ候補追加、曜日・期間からの一括生成、日本語の自然文指定（「来週の平日夕方に2時間ずつ」など、ルール解析＋Workers AI 補完）による最大 30 候補の作成
+  - 登録不要で回答できるゲスト用共有リンク（LINE・Discord でタイトル・候補・締切の OGP プレビュー表示対応、同一ブラウザでの再編集・メンバー向けログイン導線）
   - メンバー・ゲスト双方の `○ / △ / ×` 回答・集計・主催者による日程確定
-- **確定予定とカレンダー連携**
+- **確定予定と Google Calendar 連携**
   - 確定後の出欠管理（参加・不参加・未回答）
   - Google Calendar へのワンクリック追加、および更新・中止に追従する `.ics` 出力
+  - 任意の Google Calendar 連携（大学 Google アカウント限定・非機密の最小スコープ分離）：
+    - `calendar.freebusy` による主催者の重複候補照合と、同意済み 3 人以上のメンバー空き人数集計（予定名は読み取らず、生の busy 区間は保存しない）
+    - `calendar.app.created` によるアプリ専用カレンダー「ShibaLab Schedule」への確定・変更・中止・出欠の一方向 Outbox 自動同期
 - **招待制アクセス制御**
   - 大学 Google アカウント（OpenID Connect + PKCE + `hd` ドメイン検証）によるログイン
   - 招待リンク発行と管理者承認によるメンバー管理（オーナー／管理者／メンバー）
@@ -49,8 +53,9 @@ Cloudflare Workers + D1（SQLite）のフルマネージド構成で動作し、
 | レイヤー | 採用技術 |
 | --- | --- |
 | フロントエンド / SSR | React 19, React Router v8 (Framework Mode), TypeScript, CSS, Lucide Icons, FullCalendar |
-| ランタイム / DB | Cloudflare Workers, Cloudflare D1 (SQLite), Static Assets, Cron Triggers |
-| 認証 / セキュリティ | Google OpenID Connect (`jose`), Cloudflare Turnstile, Workers Rate Limiting, CSRF / Origin 検証 |
+| ランタイム / DB / AI | Cloudflare Workers, Cloudflare D1 (SQLite), Workers AI, HTMLRewriter, Static Assets, Cron Triggers |
+| 認証 / 外部連携 | Google OpenID Connect (`jose`), Google Calendar API (`calendar.freebusy` / `calendar.app.created`), 任意で OpenAI Responses API 切替可 |
+| セキュリティ | AES-256-GCM トークン暗号化, Cloudflare Turnstile, Workers Rate Limiting, CSRF / Origin / SSRF 検証 |
 | バリデーション / 日時 | Zod, Luxon (`Asia/Tokyo`) |
 | テスト / CI | Vitest, Miniflare (D1 統合テスト), Playwright (E2E), GitHub Actions |
 
@@ -59,7 +64,7 @@ Cloudflare Workers + D1（SQLite）のフルマネージド構成で動作し、
 | パス | 役割 |
 | --- | --- |
 | `app/` | 画面コンポーネント、ルート（`loader` / `action`）、サーバー側ロジック、スタイル |
-| `workers/` | Cloudflare Workers エントリーポイント・Cron 定期処理（期限切れセッション／ゲスト回答削除） |
+| `workers/` | Cloudflare Workers エントリーポイント・Cron 定期処理（Outbox 同期回収、期限切れセッション／下書き／ゲスト回答削除） |
 | `db/migrations/` | D1 用 SQL マイグレーション |
 | `public/` | 静的アセット・レスポンスヘッダー（`_headers`）・Web App Manifest |
 | `tests/` | 単体テスト、Miniflare による D1 統合テスト、Playwright E2E テスト |
@@ -101,8 +106,12 @@ cp .dev.vars.example .dev.vars
 | --- | --- |
 | `APP_ORIGIN` | アプリのオリジン（ローカル例：`http://127.0.0.1:5173`） |
 | `ALLOWED_GOOGLE_HOSTED_DOMAINS` | 許可する Google Workspace ドメイン（例：`shibaura-it.ac.jp`） |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google OAuth 2.0 クライアント情報（コールバック URL：`<APP_ORIGIN>/auth/google/callback`） |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | ログイン用 Google OAuth 2.0 クライアント情報（コールバック URL：`<APP_ORIGIN>/auth/google/callback`） |
 | `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile のキー（ローカル開発時は `.dev.vars.example` のテスト用キーを利用可能） |
+| `GOOGLE_CALENDAR_CLIENT_ID` / `GOOGLE_CALENDAR_CLIENT_SECRET`（任意） | Google Calendar 連携用 OAuth クライアント（ログイン用とは別プロジェクト推奨、コールバック URL：`<APP_ORIGIN>/auth/google-calendar/callback`） |
+| `CALENDAR_TOKEN_KEY`（任意） | Google Calendar の refresh token 暗号化用 32 バイト鍵（base64） |
+| `AI_PROVIDER` / `AI_MODEL` / `OPENAI_API_KEY`（任意） | 既定は Cloudflare Workers AI（`env.AI`）。`AI_PROVIDER=openai` と `OPENAI_API_KEY` を設定すると OpenAI Responses API（`store: false`）へ切替可 |
+| `EVENT_IMPORT_ALLOWLIST`（任意） | URL 取り込み対象を特定ドメインに限定したい場合のカンマ区切りホスト一覧（未設定時は公開 HTTPS サイト全般を SSRF 検証付きで許可） |
 
 ### 3. ローカル D1 のマイグレーションと起動
 
@@ -138,9 +147,10 @@ D1 統合テスト・E2E テストは本番と同一の SQL マイグレーシ�
 ## セキュリティ・プライバシー設計
 
 - **認証・認可**：Google OIDC（PKCE + `nonce` + `hd` ドメイン検証）で本人確認し、サークル内部へのアクセスは D1 の所属状態（`active`）とロールで制御します。
-- **トークン管理**：セッショントークン・招待リンク・ゲスト共有リンク・ゲスト編集 Cookie はすべて SHA-256 ハッシュ化して D1 に保存します。
+- **トークン管理**：セッショントークン・招待リンク・ゲスト共有リンク・ゲスト編集 Cookie はすべて SHA-256 ハッシュ化して D1 に保存します。Google Calendar の refresh token は Web Crypto の AES-256-GCM（行ごとの AAD 付き）で暗号化し、鍵は Workers Secrets に分離します。
 - **ゲスト回答保護**：Cloudflare Turnstile、接続元 IP・リンク単位の Rate Limiting、CSRF・Origin 検証、および動的応答への `private, no-store` / `no-referrer` 付与を行います。
-- **自動保持期限管理**：Cron Triggers により期限切れセッションと開催後 90 日を過ぎたゲスト回答を自動削除します。
+- **AI・URL 取り込み保護**：`global_fetch_strictly_public`、プライベート IP・自オリジン・非 HTTPS 拒否、DoH 公開 IP 確認、リダイレクト再検証、512 KB 上限で SSRF を防ぎ、引用照合できない AI 出力は「推定・要確認」として区別します。個人データ（氏名・メール・トークン等）は AI に送信しません。
+- **自動保持期限管理**：Cron Triggers により Outbox ジョブの再試行回収、期限切れセッション・下書き・空きフラグ、および開催後 90 日を過ぎたゲスト回答を自動削除します。
 
 ## ドキュメント
 
