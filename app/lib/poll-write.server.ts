@@ -1,5 +1,6 @@
 import { asMember, changed, DatabaseError, dayMs, dbNow, guardedBatch, manages, runQuery, slotsInEventWindow, slotTimesCte } from "./db.server";
 import type { Actor } from "./db.server";
+import { enqueueActivitySyncJobsSql } from "./jobs.server";
 import type { SlotInput } from "./schedule";
 
 type PollInput = { title: string; description: string; deadline: string; event_id: string | null; initial_state: "draft" | "open" };
@@ -105,6 +106,7 @@ export async function managePoll(db: D1Database, actor: Actor, circle: string, p
         select ?, p.circle_id, p.id, s.id, p.event_id, p.title, coalesce(e.venue, ''), s.starts_at, s.ends_at
         from polls p join poll_slots s on s.poll_id = p.id left join events e on e.id = p.event_id
         where p.id = ${guardedTarget} and s.id = ?`).bind(activity, guard, value));
+      statements.push(enqueueActivitySyncJobsSql(db, circle, activity, guard));
     } else if (opening) {
       statements.push(asMember(db, actor, circle, `${openingSlots}
         select p.state, (p.state = 'draft' and p.deadline <= ${dbNow}) deadline_past,
@@ -127,6 +129,9 @@ export async function managePoll(db: D1Database, actor: Actor, circle: string, p
     if (action === "share") {
       statements.push(db.prepare(`insert into poll_share_links (token_hash, poll_id, expires_at)
         select ?, id, deadline + ? from polls where id = ${guardedTarget}`).bind(value, shareLifetime, guard));
+    }
+    if (action === "close" || action === "cancel" || action === "finalize") {
+      statements.push(db.prepare(`delete from poll_availability where poll_id = ${guardedTarget}`).bind(guard));
     }
     if (action === "invalidate_guest") {
       statements.push(db.prepare(`update poll_respondents set invalidated_at = ${dbNow}, guest_name = null

@@ -3,11 +3,12 @@
   "name": "shibalab-schedule",
   "main": "./workers/app.ts",
   "compatibility_date": "2026-12-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "upload_source_maps": true,
   "workers_dev": false,
   "preview_urls": false,
   "vars": { "APP_ENV": "development" },
+  "ai": { "binding": "AI" },
   "d1_databases": [{ "binding": "DB", "database_name": "shibalab-schedule-local", "database_id": "00000000-0000-4000-8000-000000000001", "migrations_dir": "db/migrations" }],
   "observability": {
     "enabled": true,
@@ -29,8 +30,9 @@
         "APP_ORIGIN": "https://shibalab-schedule-staging.sk42.workers.dev",
         "ALLOWED_GOOGLE_HOSTED_DOMAINS": "shibaura-it.ac.jp"
       },
+      "ai": { "binding": "AI" },
       "d1_databases": [{ "binding": "DB", "database_name": "shibalab-schedule-staging", "database_id": "435e43a4-8433-4c1e-b8d9-1c1362c92287", "migrations_dir": "db/migrations" }],
-      "triggers": { "crons": ["17 * * * *"] },
+      "triggers": { "crons": ["*/5 * * * *"] },
       "secrets": { "required": [
         "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET",
         "TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"
@@ -46,8 +48,9 @@
       "workers_dev": false,
       "preview_urls": false,
       "vars": { "APP_ENV": "production" },
+      "ai": { "binding": "AI" },
       "d1_databases": [{ "binding": "DB", "database_name": "shibalab-schedule-production", "migrations_dir": "db/migrations" }],
-      "triggers": { "crons": ["17 * * * *"] },
+      "triggers": { "crons": ["*/5 * * * *"] },
       "secrets": { "required": [
         "APP_ORIGIN", "ALLOWED_GOOGLE_HOSTED_DOMAINS", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET",
         "TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"

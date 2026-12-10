@@ -1,8 +1,9 @@
 import { Check, ChevronLeft, ChevronRight, SlidersHorizontal } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { DateField, TimeField } from "./date-time";
 import { dateKey, formatDate, generateSlots, localDate, localInputToUtc, normalizeTimeInput, timeInput, weekdays } from "../lib/schedule";
 import type { CalendarEvent, SlotInput } from "../lib/schedule";
+import { parseSlotTextRule } from "../lib/slot-text";
 
 export type CandidateRow = {
   key: number;
@@ -162,10 +163,12 @@ export function SlotCalendarPicker({
 }
 
 export function BatchSlotGenerator({
-  activeEvent, deadlineValue, initialConditions, onGenerate, onError,
+  activeEvent, deadlineValue, initialConditions, existingRowCount = 0, textFeedback, onGenerate, onError,
 }: {
   activeEvent?: CalendarEvent;
   deadlineValue: string;
+  existingRowCount?: number;
+  textFeedback?: { text: string; summary: string; unclear: string[] };
   initialConditions: {
     first: string; last: string; from: string; to: string;
     weekdays: string[]; duration: string; step: string; limit: string; excluded: string;
@@ -174,6 +177,9 @@ export function BatchSlotGenerator({
   onError: (message: string) => void;
 }) {
   const [syncedEventId, setSyncedEventId] = useState(activeEvent?.id ?? "");
+  const [slotText, setSlotText] = useState(textFeedback?.text ?? "");
+  const [textSummary, setTextSummary] = useState(textFeedback?.summary ?? "");
+  const [textUnclear, setTextUnclear] = useState<string[]>(textFeedback?.unclear ?? []);
   const [first, setFirst] = useState(initialConditions.first);
   const [last, setLast] = useState(initialConditions.last);
   const [from, setFrom] = useState(initialConditions.from);
@@ -184,6 +190,7 @@ export function BatchSlotGenerator({
   const [stepTouched, setStepTouched] = useState(false);
   const [limit, setLimit] = useState(initialConditions.limit);
   const [excluded, setExcluded] = useState(initialConditions.excluded);
+  const textHintId = useId();
 
   if ((activeEvent?.id ?? "") !== syncedEventId) {
     setSyncedEventId(activeEvent?.id ?? "");
@@ -204,6 +211,63 @@ export function BatchSlotGenerator({
       : [...current, dayNumber].sort((a, b) => a - b));
   }
 
+  function generateFromValues(
+    params: { first: string; last: string; from: string; to: string; duration: number; step: number; weekdays: number[]; excluded: string[]; limit: number },
+    mode: "replace" | "append",
+  ) {
+    const deadlineUtc = deadlineValue ? localInputToUtc(deadlineValue) : null;
+    const earliest = new Date(Math.max(Date.now(), deadlineUtc ? Date.parse(deadlineUtc) : 0)).toISOString();
+    const generated = generateSlots(params, activeEvent, earliest);
+    if (!generated.length) {
+      onError("候補が見つかりません。期間・時間帯と、設定済みの場合は回答締切を確認してください。");
+      return;
+    }
+    onGenerate(generated, `${generated.length}件の候補を作成しました。`, mode);
+  }
+
+  function handleParseTextClick(event: React.MouseEvent<HTMLButtonElement>) {
+    const trimmed = slotText.trim();
+    if (!trimmed) {
+      event.preventDefault();
+      onError("条件の文章を入力してください。");
+      return;
+    }
+    const parsed = parseSlotTextRule(trimmed, Date.now(), activeEvent);
+    if (parsed.needsAi) {
+      // Fall through to server action (intent=parse_text) so Workers AI can assist
+      return;
+    }
+    event.preventDefault();
+    const nextFirst = parsed.conditions.first ?? first;
+    const nextLast = parsed.conditions.last ?? last;
+    const nextFrom = parsed.conditions.from ?? from;
+    const nextTo = parsed.conditions.to ?? to;
+    const nextDays = parsed.conditions.weekdays ?? selectedDays;
+    const nextDuration = parsed.conditions.duration ?? (Number(duration) || 60);
+    const nextStep = parsed.conditions.step ?? nextDuration;
+    const nextLimit = parsed.conditions.limit ?? (Number(limit) || 10);
+    const nextExcluded = parsed.conditions.excluded ?? excluded.split(/[\s,、]+/).filter(Boolean);
+
+    setFirst(nextFirst);
+    setLast(nextLast);
+    setFrom(nextFrom);
+    setTo(nextTo);
+    setSelectedDays(nextDays);
+    setDuration(String(nextDuration));
+    setStep(String(nextStep));
+    setLimit(String(nextLimit));
+    setExcluded(nextExcluded.join(" "));
+    setTextSummary(parsed.summary);
+    setTextUnclear(parsed.unclear);
+
+    if (nextFirst && nextLast && nextFrom && nextTo && nextFrom < nextTo) {
+      generateFromValues({
+        first: nextFirst, last: nextLast, from: nextFrom, to: nextTo,
+        duration: nextDuration, step: nextStep, weekdays: nextDays, excluded: nextExcluded, limit: nextLimit,
+      }, existingRowCount > 0 ? "append" : "replace");
+    }
+  }
+
   function runGenerate(mode: "replace" | "append", event: React.MouseEvent<HTMLButtonElement>) {
     event.preventDefault();
     const normFrom = normalizeTimeInput(from);
@@ -219,20 +283,40 @@ export function BatchSlotGenerator({
       onError("候補の期間・時間帯・所要時間を確認してください。");
       return;
     }
-    const deadlineUtc = deadlineValue ? localInputToUtc(deadlineValue) : null;
-    const earliest = new Date(Math.max(Date.now(), deadlineUtc ? Date.parse(deadlineUtc) : 0)).toISOString();
-    const generated = generateSlots({
+    generateFromValues({
       first, last, from: normFrom, to: normTo, duration: dur, step: st,
       weekdays: selectedDays, excluded: excl, limit: lim,
-    }, activeEvent, earliest);
-    if (!generated.length) {
-      onError("候補が見つかりません。期間・時間帯と、設定済みの場合は回答締切を確認してください。");
-      return;
-    }
-    onGenerate(generated, `${generated.length}件の候補を作成しました。`, mode);
+    }, mode);
   }
 
   return <div className="stack compact">
+    <div className="slot-text-bar stack tight">
+      <div className="url-import-row">
+        <label className="field-label url-import-field">
+          <span className="label-text">文章で指定</span>
+          <input
+            name="slot_text"
+            value={slotText}
+            maxLength={240}
+            onChange={e => setSlotText(e.currentTarget.value)}
+            aria-describedby={textSummary || textUnclear.length ? textHintId : undefined}
+            placeholder="例 来週の平日夕方に2時間ずつ"
+          />
+        </label>
+        <button
+          type="submit"
+          name="intent"
+          value="parse_text"
+          formNoValidate
+          className="button secondary url-import-button"
+          onClick={handleParseTextClick}
+        >条件に反映</button>
+      </div>
+      {(textSummary || textUnclear.length > 0) && <div id={textHintId} className="slot-text-summary" role="status">
+        {textSummary && <p><strong>反映した条件：</strong>{textSummary}</p>}
+        {textUnclear.map((note, idx) => <p key={idx} className="slot-text-unclear">要確認：{note}</p>)}
+      </div>}
+    </div>
     <div className="form-columns">
       <DateField name="first" label="期間の開始" value={first} onChange={next => {
         setFirst(prev => {

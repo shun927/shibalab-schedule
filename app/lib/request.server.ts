@@ -7,7 +7,13 @@ export type Membership = {
   role: "owner" | "admin" | "member"; status: "active" | "pending" | "suspended";
 };
 
-export function createRequestState(request: Request, env: Env, origin: string, id: string) {
+export function createRequestState(
+  request: Request,
+  env: Env,
+  origin: string,
+  id: string,
+  waitUntilFn?: (promise: Promise<unknown>) => void,
+) {
   const headers = new Headers();
   const secure = origin.startsWith("https:");
   const cookies = new Map(Object.entries(parseCookie(request.headers.get("Cookie") ?? "")));
@@ -16,8 +22,13 @@ export function createRequestState(request: Request, env: Env, origin: string, i
     headers.append("Set-Cookie", stringifySetCookie(name, value, { path, maxAge, secure, sameSite: "lax", httpOnly: true }));
   }
 
+  function waitUntil(promise: Promise<unknown>) {
+    const safe = promise.catch(() => {});
+    if (waitUntilFn) waitUntilFn(safe);
+  }
+
   const submitted: { form?: Promise<URLSearchParams> } = {};
-  return { request, env, origin, secure, cookies, writeCookie, headers, nonce: randomToken(18), id, submitted };
+  return { request, env, origin, secure, cookies, writeCookie, waitUntil, headers, nonce: randomToken(18), id, submitted };
 }
 
 export const requestContext = createContext<ReturnType<typeof createRequestState>>();

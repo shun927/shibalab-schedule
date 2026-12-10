@@ -50,9 +50,9 @@
 | 入力・日時 | React Router のフォーム / Zod / Luxon |
 | DB | Cloudflare D1（SQLite）/ Workers の `DB` バインディング / パラメーター付き SQL / D1 migrations |
 | 認証 | Google OpenID Connect / Authorization Code + PKCE S256 / `jose` / D1 に保存するアプリセッション |
-| AI（P1） | OpenAI Responses API / Structured Outputs / JSON-LD・HTML 抽出（cheerio） |
-| 定期処理（P0） | Cron Triggers / セッション・ゲスト回答の期限切れデータ削除 |
-| 非同期（P1） | D1 outbox / Cloudflare Queues / Cron Triggers |
+| AI（P1） | Cloudflare Workers AI（任意で OpenAI Responses API 切替）/ Structured Outputs / HTMLRewriter 抽出 |
+| 定期処理（P0 / P1） | Cron Triggers（5分間隔で Outbox 回収、毎時・日次でセッション・下書き・ゲスト回答削除） |
+| 非同期（P1） | D1 outbox（`jobs`）/ `waitUntil` 即時実行・Cron 回収 / 将来 Bot 向け Cloudflare Queues |
 | 不正投稿 | Cloudflare Turnstile / 分散レート制限 |
 | 画像（P2） | Cloudflare R2（非公開） |
 | 外部連携 | LINE Messaging API / LINE Login・MINI App / Discord Interactions・REST API・OAuth2 / Google Calendar REST API / MCP TypeScript SDK |
@@ -158,8 +158,8 @@ P0 は通常の HTTPS リンクを共有する。利用可能な端末では Web
 ### Google Calendar
 
 - P0：確定予定の Google Calendar 追加リンクと安定 UID の ICS を出力する。
-- P1：OAuth state/PKCE、最小 FreeBusy scope、書き込みは別同意。本人指定のカレンダーのみ利用。refresh token は AES-GCM で暗号化し、鍵は Workers Secrets に保存。解除時は削除・可能なら失効。
-- busy 区間は一時利用し、共有は個人を推測できない集計値のみ。確定活動から本人の許可済みカレンダーへの一方向同期とし、自動登録設定・出欠を尊重する。外部 ID で冪等に作成・更新・取消し、同期失敗で内部の確定を取り消さない。
+- P1：OAuth state/PKCE、非機密の最小スコープ分離（空き時間参照 `calendar.freebusy`、自動登録はアプリ専用カレンダー限定の `calendar.app.created`）。初期はログインと同一の大学 Google アカウントに限定。refresh token は AES-256-GCM で暗号化し、鍵は Workers Secrets に保存。解除時は専用カレンダー削除（選択可）と失効を試行し、ローカル接続は即時削除。
+- busy 区間は処理中のみ一時利用して保存せず、メンバー空き人数は同意済み 3 人以上の集計値のみ表示。確定活動から本人の専用カレンダーへの一方向同期とし、既定「不参加以外」（「参加のみ」「オフ」へ変更可）と出欠・変更・中止を尊重する。決定的外部 ID で冪等に作成・更新・取消し、同期失敗で内部の確定を取り消さない。
 
 ### MCP（P2）
 

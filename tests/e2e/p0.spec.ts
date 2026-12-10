@@ -640,3 +640,31 @@ test("uses the unified add menu, minimal event form, and calendar multi-pick pol
   });
   expect(overflow).toBe(false);
 });
+
+test("supports P1 natural-language slot generation, safe URL import fallback, and calendar settings UI", async ({ page }) => {
+  await signIn(page.context(), owner);
+
+  // 1. Natural-language slot input generates candidates in 1 tap with a deterministic summary
+  await page.goto(`/c/${circle}/polls/new`);
+  await page.getByText("詳細設定（メモ・関連イベント・一括作成）", { exact: true }).click();
+  await page.getByText("曜日・期間からまとめて作る", { exact: true }).click();
+  await page.getByLabel("文章で指定").fill("来週の平日夕方に2時間ずつ");
+  await page.getByRole("button", { name: "条件に反映" }).click();
+  await expect(page.locator(".slot-text-summary")).toContainText("平日");
+  await expect(page.locator(".slot-text-summary")).toContainText("18:00〜21:00（夕方）");
+  await expect(page.locator(".slot-item")).toHaveCount(5);
+
+  // 2. Event URL import rejects blocked/non-HTTPS URLs safely while keeping manual fields editable
+  await page.goto(`/c/${circle}/events/new`);
+  await page.getByLabel("出典 URL").fill("http://127.0.0.1/secret");
+  await page.getByRole("button", { name: "読み込む" }).click();
+  await expect(page.getByRole("alert")).toContainText("手入力で登録できます");
+  await expect(page.getByLabel("出典 URL")).toHaveValue("http://127.0.0.1/secret");
+
+  // 3. Settings renders Google Calendar section cleanly without horizontal overflow at 320px
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.goto(`/c/${circle}/settings`);
+  await expect(page.getByRole("heading", { name: "Google カレンダー" })).toBeVisible();
+  await expect(page.getByText("予定名は読み取りません")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});

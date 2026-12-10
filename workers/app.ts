@@ -2,7 +2,8 @@ import { createRequestHandler, RouterContextProvider } from "react-router";
 import { createRequestState, readForm, requestContext } from "../app/lib/request.server";
 import { resolveRuntimeConfig } from "../app/lib/runtime-config.server";
 import { DatabaseError } from "../app/lib/db.server";
-import { expireRecords } from "../app/lib/retention.server";
+import { runDueJobs } from "../app/lib/jobs.server";
+import { expireP1Records, expireRecords } from "../app/lib/retention.server";
 
 const handle = createRequestHandler(() => import("virtual:react-router/server-build"), import.meta.env.MODE);
 
@@ -26,7 +27,7 @@ function routeName(path: string) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const requestId = crypto.randomUUID();
     const path = new URL(request.url).pathname;
     const runtime = resolveRuntimeConfig(request.url, env);
@@ -39,7 +40,7 @@ export default {
       const health = request.method === "HEAD" ? new Response(null) : Response.json({ status: "ok" });
       return responseHeaders(health, requestId);
     }
-    const state = createRequestState(request, env, runtime.origin, requestId);
+    const state = createRequestState(request, env, runtime.origin, requestId, promise => ctx.waitUntil(promise));
     const context = new RouterContextProvider();
     context.set(requestContext, state);
     let result: Response;
@@ -68,13 +69,20 @@ export default {
   },
   async scheduled(event, env) {
     try {
-      // Sessions expire hourly; 90-day guest retention runs once daily at 18:17 UTC (03:17 JST) to keep D1 Free reads low.
-      const guests = new Date(event.scheduledTime).getUTCHours() === 18;
-      const counts = await expireRecords(env.DB, { guests });
-      console.log(JSON.stringify({ event: "retention_completed", ...counts }));
+      const due = await runDueJobs(env, { limit: 10 });
+      const tick = new Date(event.scheduledTime);
+      // Run hourly retention at :15 (and 90-day guest retention once daily at 18:15 UTC / 03:15 JST) to keep D1 Free reads low.
+      if (tick.getUTCMinutes() === 15) {
+        const guests = tick.getUTCHours() === 18;
+        const counts = await expireRecords(env.DB, { guests });
+        const p1Counts = await expireP1Records(env.DB);
+        console.log(JSON.stringify({ event: "retention_completed", ...counts, ...p1Counts, jobsProcessed: due.processed, jobsSucceeded: due.succeeded }));
+      } else if (due.processed > 0) {
+        console.log(JSON.stringify({ event: "jobs_completed", ...due }));
+      }
     } catch {
-      console.error(JSON.stringify({ event: "retention_failed" }));
-      throw new Error("Retention failed");
+      console.error(JSON.stringify({ event: "scheduled_failed" }));
+      throw new Error("Scheduled maintenance failed");
     }
   },
 } satisfies ExportedHandler<Env>;

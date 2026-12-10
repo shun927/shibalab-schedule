@@ -5,6 +5,8 @@ export default [
   index("routes/home.tsx"),
   route("login", "routes/login.tsx"),
   route("auth/google/callback", "routes/callback.ts"),
+  route("auth/google-calendar/start", "routes/calendar-oauth-start.ts"),
+  route("auth/google-calendar/callback", "routes/calendar-oauth-callback.ts"),
   route("logout", "routes/logout.ts"),
   route("invite/:token", "routes/invite.tsx"),
   route("p/:token", "routes/guest.tsx"),

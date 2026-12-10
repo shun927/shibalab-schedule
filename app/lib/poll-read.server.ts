@@ -5,6 +5,7 @@ import type { Answer, GuestPoll, Poll, PollDetail, Slot, Votes } from "./schedul
 type PollRow = Omit<Poll, "deadline" | "slots"> & { deadline: number };
 type SlotRow = { id: string; starts_at: number; ends_at: number };
 type CountRow = SlotRow & { yes: number; maybe: number; no: number; unanswered: number };
+type AvailRow = { slot_id: string; free_count: number; checked_count: number; my_busy: number };
 type DetailRow = PollRow & { can_manage: number; has_share: number; activity_id: string | null;
   member_total: number; member_answered: number; guest_count: number };
 type VoteRow = { slot_id: string; answer: Answer };
@@ -41,7 +42,7 @@ export async function listPolls(db: D1Database, actor: Actor, circle: string) {
 export async function pollDetail(db: D1Database, actor: Actor, circle: string, id: string): Promise<PollDetail | null> {
   const currentVote = `exists (select 1 from votes v join poll_slots s on s.id = v.slot_id
     where v.respondent_id = r.id and s.retired_at is null)`;
-  const [poll, slots, votes, guests] = await runQuery(db.batch([
+  const [poll, slots, votes, guests, avail] = await runQuery(db.batch([
     detailStatement(db, actor, circle, id, `, ${activeParticipants} select ${fields}, ${manages("p.created_by")} as can_manage,
       exists (select 1 from poll_share_links l where l.poll_id = p.id and l.revoked_at is null and l.expires_at > ${dbNow}) has_share,
       (select id from activities a where a.poll_id = p.id) activity_id,
@@ -66,11 +67,34 @@ export async function pollDetail(db: D1Database, actor: Actor, circle: string, i
     detailStatement(db, actor, circle, id, `select r.id, r.guest_name name from with_visible p cross join actor
       join poll_respondents r on r.poll_id = p.id and r.user_id is null and r.invalidated_at is null
       where ${manages("p.created_by")} order by r.guest_name`),
+    detailStatement(db, actor, circle, id, `select pa.slot_id,
+      count(*) filter (where pa.free = 1) free_count,
+      count(*) checked_count,
+      max(case when pa.user_id = actor.user_id and pa.free = 0 then 1 else 0 end) my_busy
+      from with_visible p cross join actor
+      join poll_availability pa on pa.poll_id = p.id
+      join memberships m on m.circle_id = p.circle_id and m.user_id = pa.user_id and m.status = 'active'
+      join calendar_preferences pref on pref.circle_id = p.circle_id and pref.user_id = pa.user_id and pref.share_availability = 1
+      where p.state in ('draft', 'open')
+      group by pa.slot_id`),
   ]));
   const row = poll.results[0] as DetailRow | undefined;
   if (!row) return null;
+  const availMap = new Map((avail.results as AvailRow[]).map(item => [item.slot_id, item]));
+  const maxChecked = Math.max(0, ...(avail.results as AvailRow[]).map(item => item.checked_count));
   return { ...row, deadline: isoTime(row.deadline), can_manage: !!row.can_manage, has_share: !!row.has_share,
-    slots: (slots.results as CountRow[]).map(slotTimes), my_votes: votesBySlot(votes.results as VoteRow[]),
+    availability_checked: maxChecked,
+    slots: (slots.results as CountRow[]).map(slot => {
+      const stats = availMap.get(slot.id);
+      const showAggregate = Boolean(stats && stats.checked_count >= 3);
+      return {
+        ...slotTimes(slot),
+        free_count: showAggregate ? stats!.free_count : undefined,
+        checked_count: showAggregate ? stats!.checked_count : undefined,
+        my_busy: Boolean(stats?.my_busy),
+      };
+    }),
+    my_votes: votesBySlot(votes.results as VoteRow[]),
     guest_respondents: guests.results as PollDetail["guest_respondents"] };
 }
 

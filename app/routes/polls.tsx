@@ -10,8 +10,11 @@ import { Form } from "../components/form";
 import { BatchSlotGenerator, SlotCalendarPicker, slotsToRows } from "../components/slot-builder";
 import type { CandidateRow } from "../components/slot-builder";
 import { membership } from "../lib/access.server";
+import { parseSlotTextService } from "../lib/ai.server";
 import { listEvents } from "../lib/events.server";
 import { calendarBack, date, dateTimeFormValue, ids, requiredInstant, text, time, title } from "../lib/forms";
+import { calendarOAuthConfigured, checkOwnBusySlots, getCalendarConnectionSummary } from "../lib/google-calendar.server";
+import { enqueueAvailabilityRefresh, listPendingJobsForActivity, runJob } from "../lib/jobs.server";
 import { listPolls, pollDetail } from "../lib/poll-read.server";
 import { managePoll, savePoll } from "../lib/poll-write.server";
 import { actionError, randomToken, readForm, tokenHash } from "../lib/request.server";
@@ -27,7 +30,19 @@ const conditions = z.object({ first: date, last: date, from: time, to: time,
   excluded: z.array(date).max(90), limit: z.coerce.number().int().min(1).max(30) });
 const states = { draft: "下書き", open: "受付中", closed: "受付終了", finalized: "確定", cancelled: "中止" } as const;
 const choiceMarks = { yes: "○", maybe: "△", no: "×" } as const;
-type PollAction = { error?: string; link?: string; revision?: string; generating?: boolean; rows?: SlotInput[]; values?: Record<string, string>; days?: string[]; votes?: Votes; saved?: string };
+type PollAction = {
+  error?: string;
+  link?: string;
+  revision?: string;
+  generating?: boolean;
+  rows?: SlotInput[];
+  values?: Record<string, string>;
+  days?: string[];
+  votes?: Votes;
+  saved?: string;
+  textFeedback?: { text: string; summary: string; unclear: string[] };
+  busyIndexes?: number[];
+};
 const savedMessages: Partial<Record<"open" | "close" | "unshare" | "cancel" | "invalidate_guest", string>> = {
   open: "回答受付を開始しました。",
   close: "回答受付を締め切りました。",
@@ -78,7 +93,13 @@ export async function loader({ context, params, request }: Route.LoaderArgs) {
     : listing ? { events: [], polls: (await listPolls(state.env.DB, actor, circle.id)).map(item => ({
       ...item, statusLabel: item.state === "open" && Date.parse(item.deadline) <= now ? "受付終了" : states[item.state],
     })) } : null;
+  const calendarConfigured = calendarOAuthConfigured(state.env);
+  const calendarConnection = (editing || poll) && calendarConfigured
+    ? await getCalendarConnectionSummary(state.env.DB, actor, circle.id)
+    : null;
+  const hasFreeBusy = Boolean(calendarConnection?.hasFreeBusy && calendarConnection.status === "active");
   return { base, poll, editing, snapshot, back, event: query.get("event") ?? "", today, initialDate,
+    hasFreeBusy, calendarConfigured,
     accepting: poll?.state === "open" && Date.parse(poll.deadline) > now };
 }
 
@@ -95,6 +116,79 @@ export async function action({ context, params }: Route.ActionArgs) {
   const deadlineInput = dateTimeFormValue(values, "deadline");
   let votes: Votes | undefined;
   try {
+    if (intent === "parse_text") {
+      const slotText = (values.slot_text ?? "").trim();
+      if (!slotText) {
+        return data<PollAction>({ ...editorState, generating: true, error: "条件の文章を入力してください。" }, { status: 400 });
+      }
+      const eventId = pollFields.shape.event_id.safeParse(values.event_id ?? "");
+      const [event] = eventId.success && eventId.data ? await listEvents(state.env.DB, actor, circle.id, eventId.data) : [];
+      const parsedText = await parseSlotTextService(state.env, slotText, { activeEvent: event, source: "web" });
+      const nextValues: Record<string, string> = {
+        ...values,
+        ...(parsedText.conditions.first ? { first: parsedText.conditions.first } : {}),
+        ...(parsedText.conditions.last ? { last: parsedText.conditions.last } : {}),
+        ...(parsedText.conditions.from ? { from: parsedText.conditions.from } : {}),
+        ...(parsedText.conditions.to ? { to: parsedText.conditions.to } : {}),
+        ...(parsedText.conditions.duration ? { duration: String(parsedText.conditions.duration) } : {}),
+        ...(parsedText.conditions.step ? { step: String(parsedText.conditions.step) } : {}),
+        ...(parsedText.conditions.limit ? { limit: String(parsedText.conditions.limit) } : {}),
+        ...(parsedText.conditions.excluded ? { excluded: parsedText.conditions.excluded.join(" ") } : {}),
+      };
+      const nextDays = parsedText.conditions.weekdays ? parsedText.conditions.weekdays.map(String) : days;
+      const textFeedback = { text: slotText, summary: parsedText.summary, unclear: parsedText.unclear };
+      let generatedRows: SlotInput[] | undefined;
+      if (!parsedText.unclear.length) {
+        const formConditions = conditions.safeParse({
+          ...nextValues,
+          from: normalizeTimeInput(nextValues.from ?? ""),
+          to: normalizeTimeInput(nextValues.to ?? ""),
+          weekdays: nextDays,
+          excluded: (nextValues.excluded ?? "").split(/[\s,、]+/).filter(Boolean),
+        });
+        if (formConditions.success) {
+          const deadline = localInputToUtc(deadlineInput);
+          const earliest = new Date(Math.max(Date.now(), deadline ? Date.parse(deadline) : 0)).toISOString();
+          const built = generateSlots(formConditions.data, event, earliest);
+          if (built.length) generatedRows = built;
+        }
+      }
+      return data<PollAction>({
+        values: nextValues,
+        days: nextDays,
+        revision: state.id,
+        generating: true,
+        rows: generatedRows,
+        textFeedback,
+        saved: generatedRows?.length ? `${generatedRows.length}件の候補を作成しました。` : undefined,
+      });
+    }
+    if (intent === "check_busy") {
+      const pairs = candidateFields(form, values).filter(([start, end]) => start || end);
+      const slots = pairs.flatMap(([start, end]) => {
+        const starts_at = localInputToUtc(start);
+        const ends_at = localInputToUtc(end);
+        return starts_at && ends_at && starts_at < ends_at ? [{ starts_at, ends_at }] : [];
+      });
+      if (!slots.length) {
+        return data<PollAction>({ ...editorState, error: "照合する候補日時を追加してください。" }, { status: 400 });
+      }
+      const checked = await checkOwnBusySlots(state.env, actor, circle.id, slots);
+      if (!checked.ok) {
+        const msg = checked.reason === "needs_reauth"
+          ? "Google カレンダーの再接続が必要です。設定画面から再接続してください。"
+          : checked.reason === "not_connected"
+            ? "設定画面から Google カレンダーの空き時間確認を許可してください。"
+            : "Google カレンダーの予定を確認できませんでした。少し待ってからお試しください。";
+        return data<PollAction>({ ...editorState, error: msg }, { status: 400 });
+      }
+      const busyIndexes = checked.busyFlags.flatMap((busy, index) => busy ? [index] : []);
+      return data<PollAction>({
+        ...editorState,
+        busyIndexes,
+        saved: busyIndexes.length ? `自分の予定と重なる候補が${busyIndexes.length}件見つかりました。` : "自分の予定と重なる候補はありませんでした。",
+      });
+    }
     if (intent === "generate") {
       const formConditions = conditions.safeParse({ ...values, from: normalizeTimeInput(values.from ?? ""), to: normalizeTimeInput(values.to ?? ""),
         weekdays: days, excluded: (values.excluded ?? "").split(/[\s,、]+/).filter(Boolean) });
@@ -132,17 +226,32 @@ export async function action({ context, params }: Route.ActionArgs) {
       await memberVote(state.env.DB, actor, circle.id, pollId, votes);
       return data<PollAction>({ saved: "回答を保存しました。" });
     }
+    if (intent === "refresh_availability") {
+      const detail = await pollDetail(state.env.DB, actor, circle.id, pollId);
+      if (!detail || !detail.can_manage || (detail.state !== "draft" && detail.state !== "open")) {
+        throw new Response("この操作を行う権限がありません。", { status: 403 });
+      }
+      const jobId = await enqueueAvailabilityRefresh(state.env.DB, circle.id, pollId);
+      await runJob(state.env, jobId);
+      return data<PollAction>({ saved: "メンバーの空き状況を確認しました。" });
+    }
     const operation = z.enum(["open", "finalize", "share", "unshare", "close", "cancel", "invalidate_guest"]).parse(intent);
     const token = operation === "share" ? randomToken() : null;
     const value = token ? await tokenHash(token) : operation === "finalize" || operation === "invalidate_guest" ? ids.parse(form.get("value")) : null;
     const result = await managePoll(state.env.DB, actor, circle.id, pollId, operation, value);
-    if (operation === "finalize" && result) return redirect(`/c/${circle.id}/activities/${result}`, { status: 303 });
+    if (operation === "finalize" && result) {
+      state.waitUntil((async () => {
+        const jobIds = await listPendingJobsForActivity(state.env.DB, result);
+        for (const jobId of jobIds) await runJob(state.env, jobId);
+      })());
+      return redirect(`/c/${circle.id}/activities/${result}`, { status: 303 });
+    }
     return data<PollAction>({ link: token ? `${state.origin}/p/${token}` : undefined, saved: savedMessages[operation as keyof typeof savedMessages] });
   } catch (error) {
     const response = actionError(error);
     if (intent === "vote") return data<PollAction>({ ...response.data, votes }, response.init ?? undefined);
-    if (intent === "save" || intent === "draft" || intent === "generate") {
-      return data<PollAction>({ ...editorState, ...response.data, generating: intent === "generate" }, response.init ?? undefined);
+    if (intent === "save" || intent === "draft" || intent === "generate" || intent === "parse_text" || intent === "check_busy") {
+      return data<PollAction>({ ...editorState, ...response.data, generating: intent === "generate" || intent === "parse_text" }, response.init ?? undefined);
     }
     return response;
   }
@@ -227,8 +336,8 @@ function pollShareMessage(poll: PollDetail) {
   ].filter(Boolean).join("\n");
 }
 
-function Editor({ poll, events, event, today, initialDate, base, back, result }: {
-  poll: PollDetail | null; events: CalendarEvent[]; event: string; today: string; initialDate: string; base: string; back: string; result?: PollAction;
+function Editor({ poll, events, event, today, initialDate, hasFreeBusy, base, back, result }: {
+  poll: PollDetail | null; events: CalendarEvent[]; event: string; today: string; initialDate: string; hasFreeBusy: boolean; base: string; back: string; result?: PollAction;
 }) {
   const isEditingExisting = poll !== null;
   const previous = result?.rows?.length ? result.rows : poll?.slots ?? [];
@@ -249,6 +358,8 @@ function Editor({ poll, events, event, today, initialDate, base, back, result }:
     return slotsToRows(previous, 0);
   });
   const [removedExisting, setRemovedExisting] = useState<CandidateRow[]>([]);
+  const [busyKeys, setBusyKeys] = useState<number[]>(() =>
+    (result?.busyIndexes ?? []).map(idx => rows[idx]?.key).filter((k): k is number => k !== undefined));
   const [editingKeys, setEditingKeys] = useState<number[]>(() =>
     rows.filter(row => !isRowComplete(row)).map(row => row.key));
   const nextKey = useRef(rows.length);
@@ -264,8 +375,8 @@ function Editor({ poll, events, event, today, initialDate, base, back, result }:
   const [deadlineOpen, setDeadlineOpen] = useState(() => Boolean(result?.error));
 
   const [statusMessage, setStatusMessage] = useState(() =>
-    result?.generating && result.rows?.length ? `${result.rows.length}件の候補を作成しました。` : "");
-  const [statusVisible, setStatusVisible] = useState(() => Boolean(result?.generating && result.rows?.length));
+    result?.saved ?? (result?.generating && result.rows?.length ? `${result.rows.length}件の候補を作成しました。` : ""));
+  const [statusVisible, setStatusVisible] = useState(() => Boolean(result?.saved || (result?.generating && result.rows?.length)));
   const [clientError, setClientError] = useState("");
   const statusRef = useRef<HTMLParagraphElement>(null);
   const deadlineHeading = useRef<HTMLHeadingElement>(null);
@@ -385,6 +496,20 @@ function Editor({ poll, events, event, today, initialDate, base, back, result }:
     }
     setRows(current => current.filter(row => row.key !== key));
     setEditingKeys(current => current.filter(id => id !== key));
+    setBusyKeys(current => current.filter(id => id !== key));
+  }
+
+  function removeBusyRows() {
+    if (!busyKeys.length) return;
+    const busySet = new Set(busyKeys);
+    const toArchive = rows.filter(row => busySet.has(row.key) && row.existingId);
+    if (toArchive.length) setRemovedExisting(prev => [...prev, ...toArchive]);
+    const removedCountNow = rows.filter(row => busySet.has(row.key)).length;
+    setRows(current => current.filter(row => !busySet.has(row.key)));
+    setEditingKeys(current => current.filter(id => !busySet.has(id)));
+    setBusyKeys([]);
+    setStatusVisible(true);
+    setStatusMessage(`自分の予定と重なる${removedCountNow}件の候補を外しました。`);
   }
 
   function restoreRow(key: number) {
@@ -415,16 +540,25 @@ function Editor({ poll, events, event, today, initialDate, base, back, result }:
   const removedCount = removedExisting.length;
   const answeredTotal = poll ? poll.member_answered + poll.guest_count : 0;
 
+  const activeBusyCount = rows.filter(r => busyKeys.includes(r.key)).length;
+
   const candidateListSection = <div className={`candidate-list-block stack compact${!isEditingExisting && rows.length === 0 ? " is-empty-desktop" : ""}`}>
     <div className="section-heading">
       <h3 className="subheading">{isEditingExisting ? `保存済みの候補（${rows.length} / 30）` : "選択中の候補"}</h3>
       <div className="actions">
+        {hasFreeBusy && rows.length > 0 && <button type="submit" name="intent" value="check_busy" formNoValidate className="button secondary compact-button">
+          自分の予定と照合
+        </button>}
+        {activeBusyCount > 0 && <button type="button" className="button secondary compact-button" onClick={removeBusyRows}>
+          重なる{activeBusyCount}件を外す
+        </button>}
         {isEditingExisting && rows.length < 30 && <button type="button" className="button secondary compact-button" onClick={addManualRow}>
           <Plus aria-hidden="true" size={14} />手動で1件追加
         </button>}
         {!isEditingExisting && rows.length >= 2 && <button type="button" className="button text-button compact-button" onClick={() => {
           setRows([]);
           setEditingKeys([]);
+          setBusyKeys([]);
           setStatusMessage("");
           setStatusVisible(false);
         }}>すべて削除</button>}
@@ -448,6 +582,7 @@ function Editor({ poll, events, event, today, initialDate, base, back, result }:
                 <span className="slot-index">{index + 1}</span>
                 <div className="slot-summary-text">
                   <strong>{formatRowSummary(row)}</strong>
+                  {busyKeys.includes(row.key) && <span className="tag cal-deadline slot-busy-tag">予定あり</span>}
                   {isEditingExisting && (row.tally
                     ? <span className="slot-tally">○{row.tally.yes} △{row.tally.maybe} ×{row.tally.no}</span>
                     : <span className="tag cal-activity">新規</span>)}
@@ -568,6 +703,7 @@ function Editor({ poll, events, event, today, initialDate, base, back, result }:
               <summary>曜日・期間からまとめて作る</summary>
               <div className="disclosure-body">
                 <BatchSlotGenerator activeEvent={activeEvent} deadlineValue={deadlineTouched ? deadlineValue : ""} initialConditions={initialConditions}
+                  existingRowCount={rows.length} textFeedback={result?.textFeedback}
                   onGenerate={handleBatchGenerate} onError={msg => { setClientError(msg); setStatusMessage(""); setStatusVisible(false); }} />
               </div>
             </details>
@@ -623,6 +759,7 @@ function Editor({ poll, events, event, today, initialDate, base, back, result }:
               <summary>曜日・期間からまとめて作る</summary>
               <div className="disclosure-body">
                 <BatchSlotGenerator activeEvent={activeEvent} deadlineValue={deadlineTouched ? deadlineValue : ""} initialConditions={initialConditions}
+                  existingRowCount={rows.length} textFeedback={result?.textFeedback}
                   onGenerate={handleBatchGenerate} onError={msg => { setClientError(msg); setStatusMessage(""); setStatusVisible(false); }} />
               </div>
             </details>
@@ -675,13 +812,19 @@ function UnifiedPollSlotRow({ slot, vote, accepting, isBest, totalResponders, on
     <div className="poll-slot-top">
       <div className="poll-slot-title">
         <strong>{formatSlot(slot)}</strong>
-        {isBest && <span className="tag poll-best">最多</span>}
+        <span className="poll-slot-badges">
+          {slot.my_busy && <span className="tag cal-deadline slot-busy-tag">予定あり</span>}
+          {isBest && <span className="tag poll-best">最多</span>}
+        </span>
       </div>
       <div className="poll-slot-tally">
         <span className="tally-yes">○ {slot.yes}</span>
         <span>△ {slot.maybe}</span>
         <span>× {slot.no}</span>
         <span className="muted">未 {slot.unanswered}</span>
+        {slot.checked_count !== undefined && slot.checked_count >= 3 && (
+          <span className="availability-pill">空き {slot.free_count} / {slot.checked_count}</span>
+        )}
       </div>
     </div>
     {totalResponders > 0 && <div className="tally-bar" aria-hidden="true"><span style={{ width: `${yesRatio}%` }} /></div>}
@@ -703,12 +846,12 @@ function UnifiedPollSlotRow({ slot, vote, accepting, isBest, totalResponders, on
 }
 
 export default function Polls({ loaderData, actionData }: Route.ComponentProps) {
-  const { base, poll, editing, snapshot, event, today, initialDate, back, accepting } = loaderData;
+  const { base, poll, editing, snapshot, event, today, initialDate, back, accepting, hasFreeBusy, calendarConfigured } = loaderData;
   const result = actionData as PollAction | undefined;
   const [votesDirty, setVotesDirty] = useState(false);
 
   if (editing) return <Editor key={result?.revision ?? poll?.id ?? "new"} base={base} back={back} poll={poll} events={snapshot?.events ?? []}
-    event={event} today={today} initialDate={initialDate} result={result} />;
+    event={event} today={today} initialDate={initialDate} hasFreeBusy={hasFreeBusy} result={result} />;
   if (!poll) return <div className="workspace-page stack narrow-page">
     <PageTitle title="日程調整"><Link className="button primary" to={`${base}/polls/new`}><Plus size={17} aria-hidden="true" />日程調整を作成</Link></PageTitle>
     <section className="panel"><ul className="item-list full-list">
@@ -794,8 +937,22 @@ export default function Polls({ loaderData, actionData }: Route.ComponentProps) 
     <section id="poll-results" className="panel form-panel stack compact" tabIndex={-1}>
       <div className="section-heading">
         <h2>{accepting ? "候補の集計と自分の回答" : "候補別の集計"}</h2>
-        <span className="muted">{poll.slots.length}件</span>
+        <div className="actions">
+          {calendarConfigured && poll.can_manage && (poll.state === "draft" || accepting) && (
+            <Form method="post">
+              <button type="submit" name="intent" value="refresh_availability" className="button secondary compact-button">メンバーの空きを確認</button>
+            </Form>
+          )}
+          <span className="muted">{poll.slots.length}件</span>
+        </div>
       </div>
+      {(poll.availability_checked ?? 0) > 0 && (
+        <p className="field-hint availability-note">
+          {(poll.availability_checked ?? 0) >= 3
+            ? `カレンダー確認済み ${poll.availability_checked}人（未確認・不明 ${Math.max(0, poll.member_total - (poll.availability_checked ?? 0))}人）。空き状況は出欠回答の代わりではありません。`
+            : "空き共有に同意したメンバーが3人未満のため、空き人数は非表示です。"}
+        </p>
+      )}
 
       {accepting ? (
         <Form method="post" className="stack compact" onSubmit={() => setVotesDirty(false)}>

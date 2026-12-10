@@ -778,6 +778,48 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 }
 .guest-submit p { color: var(--muted); font-size: .84rem; font-variant-numeric: tabular-nums; }
 
+/* P1: URL import, text-to-slot input, FreeBusy badges, and Google Calendar settings */
+.stack.tight { gap: .25rem; }
+.url-import-row { display: flex; align-items: flex-end; gap: .5rem; flex-wrap: wrap; }
+.url-import-field { flex: 1 1 14rem; min-width: 0; }
+.url-import-button { flex: 0 0 auto; min-height: 2.65rem; white-space: nowrap; }
+.label-text-row { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.import-badge {
+  display: inline-flex; align-items: center; font-size: .72rem; font-weight: 700;
+  letter-spacing: .02em; line-height: 1.2; padding: .1rem .35rem; border-radius: 2px;
+}
+.import-badge-cited { color: var(--vote-yes-fg); background: var(--vote-yes-bg); }
+.import-badge-inferred { color: var(--accent); background: var(--vote-no-bg); }
+.import-badge-missing { color: var(--muted); background: var(--surface-subtle); font-weight: 400; }
+
+.slot-text-bar { padding-bottom: .75rem; border-bottom: 1px solid var(--line); }
+.slot-text-summary {
+  padding: .5rem .7rem; background: var(--sidebar-bg); border-inline-start: 2px solid var(--ink);
+  font-size: .84rem; display: grid; gap: .2rem;
+}
+.slot-text-unclear { color: var(--accent); font-weight: 700; }
+.slot-busy-tag { width: fit-content; }
+.poll-slot-badges { display: inline-flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
+.availability-pill {
+  margin-inline-start: auto; color: var(--ink); font-weight: 700; font-size: .78rem;
+  font-variant-numeric: tabular-nums;
+}
+.availability-note { margin-top: -.15rem; }
+
+.calendar-setting-row {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem .85rem;
+  padding-block: .65rem; border-top: 1px solid var(--line);
+}
+.checkbox-row {
+  display: flex; align-items: flex-start; gap: .55rem; min-height: 2.6rem; padding-block: .25rem;
+  cursor: pointer; font-size: .9rem; line-height: 1.45;
+}
+.checkbox-row input[type="checkbox"] {
+  width: 1.15rem; height: 1.15rem; margin-top: .18rem; flex: 0 0 auto; accent-color: var(--ink);
+}
+.sync-status-line { display: inline-flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.sync-status-line a { color: var(--accent); font-weight: 700; text-decoration: underline; }
+
 @media (forced-colors: active) {
   .legend-dot, .day-dots i, .brand-mark, .status-dot { forced-color-adjust: none; background: CanvasText; }
   .tag, .fc .fc-event, .chip[aria-pressed="true"], .pick-day[aria-pressed="true"], .sidebar nav a[aria-current="page"], .vote-choice:has(:checked) { border: 2px solid Highlight; }

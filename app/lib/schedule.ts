@@ -28,7 +28,11 @@ export type PollDetail = Omit<Poll, "slots"> & {
   can_manage: boolean; my_votes: Votes; has_share: boolean; activity_id: string | null;
   member_total: number; member_answered: number; guest_count: number;
   guest_respondents: { id: string; name: string }[];
-  slots: (Slot & { yes: number; maybe: number; no: number; unanswered: number })[];
+  availability_checked?: number;
+  slots: (Slot & {
+    yes: number; maybe: number; no: number; unanswered: number;
+    free_count?: number; checked_count?: number; my_busy?: boolean;
+  })[];
 };
 export type GuestPoll = {
   title: string; description: string; deadline: string; accepting: boolean;
@@ -40,6 +44,9 @@ export type Activity = Slot & {
   attendance: "going" | "not_going" | null;
   /** Active members with their attendance. Omitted by callers that do not load it. */
   attendees?: ActivityAttendee[];
+  /** Current user's Google Calendar auto-sync state. Omitted by callers that do not load it. */
+  my_sync_status?: "pending" | "synced" | "failed" | "needs_reauth" | null;
+  my_auto_sync?: boolean;
 };
 export type ActivityAttendee = { user_id: string; display_name: string; attendance: "going" | "not_going" | null };
 
