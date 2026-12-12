@@ -3,12 +3,14 @@ import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
-import { seedDatabase } from "./database.ts";
+import { anotherCircle, foreign, seedDatabase } from "./database.ts";
 import { fixtureDomain, fixtureGoogleClient, origin } from "./fixture-config.ts";
 
 const config = {
   APP_ENV: "development", APP_ORIGIN: origin,
   ALLOWED_GOOGLE_HOSTED_DOMAINS: fixtureDomain, GOOGLE_CLIENT_ID: fixtureGoogleClient,
+  GOOGLE_CALENDAR_CLIENT_ID: fixtureGoogleClient, GOOGLE_CALENDAR_CLIENT_SECRET: "calendar-fixture",
+  CALENDAR_TOKEN_KEY: Buffer.alloc(32, 1).toString("base64"),
   GOOGLE_CLIENT_SECRET: "fixture-google-secret",
   TURNSTILE_SITE_KEY: "1x00000000000000000000AA", TURNSTILE_SECRET_KEY: "1x0000000000000000000000000000000AA",
 };
@@ -58,6 +60,29 @@ const worker = new Miniflare(convertV4MiniflareOptions({
 }));
 
 await worker.ready;
-await seedDatabase(await worker.getD1Database("DB"));
+const db = await worker.getD1Database("DB");
+await seedDatabase(db);
+await db.prepare(`insert into calendar_connections
+  (id, user_id, google_sub, account_label, scopes, token_ct, sync_calendar_id, sync_mode, last_synced_at)
+  values ('test', ?, 'fixture', 'test@example.com', ?, 'fixture', 'test-cal', 'not_declined', ?)`)
+  .bind(foreign, JSON.stringify(["https://www.googleapis.com/auth/calendar.freebusy",
+    "https://www.googleapis.com/auth/calendar.app.created"]), Date.now()).run();
+
+// A crowded day in the second circle for testing month layout independently of the invite flow.
+const poll = crypto.randomUUID();
+const slot = crypto.randomUUID();
+const start = Date.parse("2027-04-12T12:00:00+09:00");
+const end = start + 6 * 3600000;
+await db.batch([
+  db.prepare("insert into polls (id,circle_id,created_by,title,deadline,state) values (?,?,?,?,?,'finalized')")
+    .bind(poll, anotherCircle, foreign, "展示見学", start - 86400000),
+  db.prepare("insert into poll_slots (id,poll_id,starts_at,ends_at) values (?,?,?,?)").bind(slot, poll, start, end),
+  db.prepare("insert into activities (id,circle_id,poll_id,slot_id,title,starts_at,ends_at) values (?,?,?,?,?,?,?)")
+    .bind(crypto.randomUUID(), anotherCircle, poll, slot, "展示見学と設営ミーティング", start, end),
+  ...["春の制作展", "公開講評会", "映像上映会"].map((title, index) =>
+    db.prepare(`insert into events (id,circle_id,created_by,title,kind,starts_on,ends_before,deadline)
+      values (?,?,?,?,'exhibition','2027-04-12','2027-04-15',?)`)
+      .bind(crypto.randomUUID(), anotherCircle, foreign, title, end + index * 3600000)),
+]);
 process.on("SIGTERM", () => { void worker.dispose(); });
 process.on("SIGINT", () => { void worker.dispose(); });

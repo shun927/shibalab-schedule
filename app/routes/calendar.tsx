@@ -93,8 +93,8 @@ function NativeMonth({ selected, today, entries, toDay }: {
 
 function entryTimeText(item: MonthEntry, isList: boolean) {
   if (item.allDay) {
-    if (!isList) return "終日";
     const lastDay = item.end ? dateKey(localDate(item.end).minus({ days: 1 })) : item.start;
+    if (!isList) return lastDay === item.start ? "終日" : localDate(item.start).toFormat("M/d") + " 〜 " + localDate(lastDay).toFormat("M/d");
     return lastDay > item.start ? `${formatDate(item.start)}〜${formatDate(lastDay)}` : formatDate(item.start);
   }
   const startDay = dateKey(instant(item.start));
@@ -186,14 +186,25 @@ export default function Calendar({ loaderData }: Route.ComponentProps) {
     const startDate = item.allDay ? item.start : dateKey(instant(item.start));
     return (startDate >= dateKey(month) && startDate < dateKey(month.plus({ months: 1 }))) || occursOn(item, dateKey(month));
   }).sort(compareEntries);
-  const shown = view === "list" ? listEvents : selectedEvents;
+  const groups = view === "list" ? [{ title: "", items: listEvents }] : [
+    { title: "予定・締切", items: selectedEvents.filter(item => !item.allDay) },
+    { title: "イベント・会期", items: selectedEvents.filter(item => item.allDay) },
+  ];
+  const count = view === "list" ? listEvents.length : selectedEvents.length;
   const back = pathname + search;
   const isFiltered = filters.length < categories.length;
-  const native = <NativeMonth selected={selected} today={today} entries={entries} toDay={to} />;
+  const periods: MonthEntry[] = [];
+  const foreground: MonthEntry[] = [];
+  for (const entry of entries) {
+    const long = entry.allDay && entry.end && localDate(entry.end).diff(localDate(entry.start), "days").days >= 7;
+    (long ? periods : foreground).push(entry);
+  }
+  const native = <NativeMonth selected={selected} today={today} entries={foreground} toDay={to} />;
   return <div className="stack workspace-page calendar-page">
     <header className="calendar-header">
       <div className="calendar-header-left">
         <h1>カレンダー</h1>
+        {selected !== today && <Link className="today-link" to={to(today)}>今日に戻る</Link>}
         <div className="month-nav">
           <Link className="icon-button ghost-button" to={to(dateKey(day.minus({ months: 1 })))} aria-label="前の月"><ChevronLeft size={18} /></Link>
           <span className="month-label"><span className="month-year">{day.toFormat("yyyy")}</span><strong>{day.toFormat("M月")}</strong></span>
@@ -235,26 +246,42 @@ export default function Calendar({ loaderData }: Route.ComponentProps) {
       </fieldset>
       <noscript><button className="button secondary compact-button" type="submit">適用</button></noscript>
     </Form>
+    {isFiltered && <div className="filter-summary">
+      <span>{categories.filter(kind => !filters.includes(kind)).map(kind => legend[kind]).join("、")}を非表示中</span>
+      <Link to={base + "?" + new URLSearchParams({ date: selected, view })}>すべて表示</Link>
+    </div>}
     <div className={view === "list" ? "calendar-layout list-only" : "calendar-layout"}>
       {view === "month" && <section className="calendar-panel" aria-label={`${monthTitle}のカレンダー`}>
-        {large ? <Suspense fallback={native}><MonthCalendar date={selected} entries={entries} toDay={to} back={back} /></Suspense> : native}
+        {periods.length > 0 && <details className="month-periods" open={large && periods.length <= 3}>
+          <summary>長期イベント（7日以上） {periods.length}件</summary>
+          {periods.map(entry => <Link key={entry.id} to={entry.href + "?" + new URLSearchParams({ back })}>
+            <span>{localDate(entry.start).toFormat("M/d")} 〜 {localDate(entry.end!).minus({ days: 1 }).toFormat("M/d")}</span>
+            <strong title={entry.title}>{entry.title}</strong>
+          </Link>)}
+        </details>}
+        {large ? <Suspense fallback={native}><MonthCalendar date={selected} entries={foreground} toDay={to} back={back} /></Suspense> : native}
       </section>}
       <section className="day-panel">
-        <div className="section-heading"><h2>{view === "list" ? `${monthTitle}の予定` : formatDate(selected)}</h2><span className="muted">{shown.length}件</span></div>
-        {shown.length ? <ul className="item-list">
-          {shown.map(item => <li key={item.id}>
-            <Link to={`${item.href}?${new URLSearchParams({ back })}`} className={`row-link row-accent cal-${item.type}`}>
-              <div className="row-body">
-                <div className="row-meta">
-                  <span className={`tag cal-${item.type}`}>{legend[item.type]}</span>
-                  <span className="muted">{entryTimeText(item, view === "list")}</span>
+        <div className="section-heading"><h2>{view === "list" ? `${monthTitle}の予定` : formatDate(selected)}</h2><span className="muted">{count}件</span></div>
+        {groups.map(({ title, items }) => items.length > 0 && <div className="agenda-group" key={title}>
+          {title && <h3>{title}<span>{items.length}件</span></h3>}
+          <ul className="item-list">
+            {items.map(item => <li key={item.id}>
+              <Link to={`${item.href}?${new URLSearchParams({ back })}`} className={`row-link cal-${item.type}`}>
+                <div className="row-body">
+                  <div className="row-meta">
+                    <i className={"legend-dot cal-" + item.type} aria-hidden="true" />
+                    <span className="entry-time">{entryTimeText(item, view === "list")}</span>
+                    {(!title || !item.allDay) && <span className="entry-kind">{legend[item.type]}</span>}
+                  </div>
+                  <strong>{item.title}</strong>
                 </div>
-                <strong>{item.title}</strong>
-              </div>
-              <ChevronRight size={16} aria-hidden="true" className="row-chevron" />
-            </Link>
-          </li>)}
-        </ul> : <p className="empty">予定はありません。</p>}
+                <ChevronRight size={16} aria-hidden="true" className="row-chevron" />
+              </Link>
+            </li>)}
+          </ul>
+        </div>)}
+        {!count && <p className="empty">{isFiltered ? "条件に合う予定はありません。" : "予定はありません。"}</p>}
       </section>
     </div>
   </div>;

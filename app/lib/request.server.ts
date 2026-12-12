@@ -41,6 +41,7 @@ export function formError(error: unknown) {
       return { message: "現在データベースに接続できません。少し待ってからお試しください。", status: 503 };
     }
     const messages: Record<string, string> = {
+      feedback_limit: "送信は1時間に5件までです。時間をおいてお試しください。",
       invalid_invite: "この招待リンクは利用できません。",
       poll_closed: "この日程調整の回答受付は終了しました。",
       poll_changed: "候補が更新されました。ページを開き直してください。",

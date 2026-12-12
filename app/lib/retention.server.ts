@@ -20,7 +20,7 @@ export async function expireRecords(db: D1Database, options: { guests?: boolean 
 }
 
 export async function expireP1Records(db: D1Database) {
-  const [imports, oauthFlows, jobs, availability] = await runQuery(db.batch([
+  const [imports, oauthFlows, jobs, availability, feedback] = await runQuery(db.batch([
     db.prepare(`delete from event_imports where id in (
       select id from event_imports where expires_at <= ${dbNow} order by expires_at limit 500)`),
     db.prepare(`delete from calendar_oauth_flows where state_hash in (
@@ -29,8 +29,11 @@ export async function expireP1Records(db: D1Database) {
       select id from jobs where state in ('done', 'dead') and updated_at <= ${dbNow} - ? order by updated_at limit 500)`).bind(7 * dayMs),
     db.prepare(`delete from poll_availability where poll_id in (
       select id from polls where state in ('closed', 'finalized', 'cancelled') or deadline <= ${dbNow})`),
+    db.prepare(`delete from feedback where id in (
+      select id from feedback where created_at <= ${dbNow} - ? order by created_at limit 500)`).bind(180 * dayMs),
   ]));
   return {
+    feedback: feedback.meta.changes,
     eventImports: imports.meta.changes,
     oauthFlows: oauthFlows.meta.changes,
     jobs: jobs.meta.changes,

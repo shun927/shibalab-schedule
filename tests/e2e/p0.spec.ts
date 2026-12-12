@@ -1,3 +1,4 @@
+import { draftUrl } from "../../app/lib/cli-draft";
 import { createHash } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import type { BrowserContext, Page } from "@playwright/test";
@@ -134,6 +135,9 @@ test("approves an invited member and takes a 30-candidate guest poll through ICS
     await expect(member.getByText("メンバー · 有効")).toBeVisible();
     await memberPage.goto("/");
     await expect(memberPage.getByRole("heading", { name: "カレンダー" })).toBeVisible();
+    await memberPage.goto(`${base}/settings`);
+    await expect(memberPage.getByText("サークル管理")).toHaveCount(0);
+    expect((await memberPage.request.get(`${base}/members`)).status()).toBe(403);
   } finally { await invited.close(); }
 
   const now = DateTime.now().setZone("Asia/Tokyo");
@@ -481,8 +485,8 @@ test("renders desktop month calendar in JST without off-by-one dates and keeps f
     if (message.type() === "error" && message.text().includes("Content Security Policy")) cspErrors.push(message.text());
   });
 
-  // Create 3 events on targetDay so FullCalendar renders the "+N件" popover (dayMaxEvents=2).
-  for (const title of ["展示テスト1", "展示テスト2", "展示テスト3"]) {
+  // Create 4 events on targetDay so FullCalendar renders the "+N件" popover (dayMaxEvents=3).
+  for (const title of ["展示テスト1", "展示テスト2", "展示テスト3", "展示テスト4"]) {
     await page.goto(`/c/${circle}/events/new?date=${targetDay}`);
     await page.getByLabel("タイトル").fill(title);
     await page.getByRole("button", { name: "保存", exact: true }).click();
@@ -501,6 +505,13 @@ test("renders desktop month calendar in JST without off-by-one dates and keeps f
   await moreLink.click();
   const popover = page.locator(".fc-popover");
   await expect(popover).toBeVisible();
+  // The popover lists only the entry the link hid, without the selected-date marker from the cell.
+  const hiddenCount = Number((await moreLink.textContent())?.match(/\d+/)?.[0]);
+  await expect(popover.locator(".fc-event:visible")).toHaveCount(hiddenCount);
+  await expect(popover.locator(".fc-more-popover-misc")).toBeHidden();
+  const calendarBox = await page.locator(".fc").boundingBox();
+  const popoverBox = await popover.boundingBox();
+  expect(popoverBox!.x + popoverBox!.width).toBeLessThanOrEqual(calendarBox!.x + calendarBox!.width + 1);
   const closeButton = popover.locator(".fc-popover-close");
   await expect(closeButton).toBeVisible();
   const closeBox = await closeButton.boundingBox();
@@ -619,7 +630,9 @@ test("uses the unified add menu, minimal event form, and calendar multi-pick pol
   const mobileTopbar = page.locator(".mobile-topbar");
   await expect(mobileTopbar).toBeVisible();
   await expect(mobileTopbar.getByRole("link", { name: /ログイン中：サークル管理者/ })).toContainText("サークル管理者");
-  const navTops = await page.locator(".sidebar nav a").evaluateAll(links =>
+  await expect(page.locator(".sidebar nav a")).toHaveCount(4);
+  await expect(mobileTopbar.getByRole("link", { name: "改善提案" })).toBeVisible();
+  const navTops = await page.locator(".sidebar nav a:visible").evaluateAll(links =>
     links.map(link => Math.round(link.getBoundingClientRect().top)));
   expect(new Set(navTops).size).toBe(1);
   await expect(page.locator(".day-panel h2")).toBeInViewport();
@@ -666,5 +679,123 @@ test("supports P1 natural-language slot generation, safe URL import fallback, an
   await page.goto(`/c/${circle}/settings`);
   await expect(page.getByRole("heading", { name: "Google カレンダー" })).toBeVisible();
   await expect(page.getByText("予定名は読み取りません")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
+test("keeps deadlines visible alongside two long CLI drafts and short events", async ({ page }) => {
+  await signIn(page.context(), owner);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const base = origin + "/c/" + circle;
+  for (const title of ["長期展A", "長期展B", "単日展A", "単日展B", "単日展C", "春の展示", "講評会"]) {
+    const long = title.startsWith("長期");
+    const start = title === "春の展示" ? "2027-04-06" : title === "講評会" ? "2027-04-07" : "2027-04-12";
+    await page.goto(draftUrl(base, { title, start,
+      end: long ? "2027-05-13" : title === "春の展示" ? "2027-04-08" : start, deadline: title === "長期展A" ? "2027-04-12T18:00" : undefined }));
+    await expect(page.getByLabel("タイトル")).toHaveValue(title);
+    if (title === "長期展A") {
+      await expect(page.locator('[name="deadline_time"]')).toHaveValue("18:00");
+    }
+    await page.getByRole("button", { name: "保存", exact: true }).click();
+    await expect(page.getByRole("heading", { name: title })).toBeVisible();
+  }
+  await page.goto(base + "?date=2027-04-12");
+  await expect(page.locator(".month-periods a")).toHaveCount(2);
+  await expect(page.getByRole("link", { name: "締切：長期展A", exact: true })).toBeVisible();
+  const range = page.locator(".fc .spans-days.fc-event-start.fc-event-end");
+  await expect(range.locator(".month-entry-name")).toHaveText("春の展示");
+  await expect(range.locator(".range-full")).toBeHidden();
+  await expect(range).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(range).toHaveCSS("border-left-width", "0px");
+  await expect(page.locator(".fc .cal-deadline .legend-dot")).toBeVisible();
+  await expect(page.locator(".day-panel .row-link").first()).toHaveCSS("border-left-width", "0px");
+  await expect(page.locator(".fc .fc-more-link")).toBeVisible();
+  await expect(page.locator(".day-panel li")).toHaveCount(6);
+  await page.setViewportSize({ width: 390, height: 800 });
+  await expect(page.locator(".native-month")).toBeVisible();
+  await expect(page.locator(".month-periods")).not.toHaveAttribute("open");
+  await expect(page.locator(".day-dots .cal-event")).toHaveCount(4);
+  await expect(page.locator(".day-panel li")).toHaveCount(6);
+  await page.locator(".month-periods summary").click();
+  await expect(page.locator(".month-periods a").first()).toBeVisible();
+});
+
+test("opens the feedback form from mobile settings and shows a receipt", async ({ page }) => {
+  await signIn(page.context(), owner);
+  await page.setViewportSize({ width: 320, height: 680 });
+  await page.goto("/c/" + circle + "/settings");
+  await expect(page.getByRole("link", { name: /改善提案・不具合/ })).toBeVisible();
+  const shortcut = page.locator(".mobile-topbar .feedback-link");
+  await expect(shortcut.getByText("改善提案")).toBeVisible();
+  expect((await shortcut.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+  await shortcut.click();
+  const body = page.getByRole("textbox");
+  await body.fill("締切が見やすくなった");
+  await page.getByRole("button", { name: "送信する" }).click();
+  await expect(page.getByText("管理者に送信しました。ありがとうございます。")).toBeVisible();
+  await expect(body).toHaveValue("");
+  await expect(page.getByText("締切が見やすくなった")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
+test("groups connected settings, saves both preferences and keeps administration out of navigation", async ({ page }) => {
+  await signIn(page.context(), foreign);
+  await page.goto("/c/" + anotherCircle + "/settings");
+  await expect(page.locator("nav a[href$='/members']")).toHaveCount(0);
+  await expect(page.getByText("接続中", { exact: true })).toBeVisible();
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({ width, height: 780 });
+    const current = page.locator('.sidebar nav a[aria-current="page"]');
+    expect(await current.evaluate(el => getComputedStyle(el, "::before").backgroundColor)).toBe("rgb(200, 30, 40)");
+    await expect(page.getByRole("link", { name: "改善提案", exact: true }).getByText("改善提案")).toBeVisible();
+    await expect(page.locator(".permission-state svg")).toHaveCount(3);
+    await expect(page.locator(".brand:visible span")).toHaveText("ShibaLab Schedule");
+    await expect(page.locator(".brand:visible span")).toHaveCSS("font-weight", "700");
+    await expect(page.locator(".sync-options input").first()).toHaveCSS("opacity", "1");
+    const rows = await page.locator(".sync-options label").evaluateAll(labels =>
+      labels.map(label => label.getBoundingClientRect().top));
+    expect(rows).toHaveLength(3);
+    expect(new Set(rows).size).toBe(1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+  const share = page.getByRole("checkbox", { name: /空き人数/ });
+  const going = page.getByRole("radio", { name: "参加のみ" });
+  await share.check();
+  await going.check();
+  await page.getByRole("button", { name: "連携設定を保存" }).click();
+  await expect(page.getByText("Google カレンダーの設定を保存しました。")).toBeVisible();
+  await page.reload();
+  await expect(share).toBeChecked();
+  await expect(going).toBeChecked();
+  await share.uncheck();
+  await page.getByRole("button", { name: "連携設定を保存" }).click();
+  await expect(page.getByText("Google カレンダーの設定を保存しました。")).toBeVisible();
+  await page.reload();
+  await expect(share).not.toBeChecked();
+  await page.getByText("サークル管理", { exact: true }).click();
+  await page.getByRole("link", { name: /招待・承認/ }).click();
+  await expect(page).toHaveURL(/\/members$/);
+});
+
+test("keeps the confirmed time visible on a crowded day and restores hidden types", async ({ page }) => {
+  await signIn(page.context(), foreign);
+  await page.setViewportSize({ width: 1366, height: 900 });
+  await page.goto("/c/" + anotherCircle + "?date=2027-04-12");
+  const cell = page.locator('.fc-daygrid-day[data-date="2027-04-12"]');
+  await expect(cell.locator(".fc-event:visible").first()).toContainText("12:00");
+  await expect(cell.locator(".fc-event.cal-deadline:visible")).toHaveCount(2);
+  await expect(page.locator(".day-panel h3")).toHaveText(["予定・締切4件", "イベント・会期3件"]);
+  await expect(page.locator(".day-panel .entry-time").last()).toHaveText("4/12 〜 4/14");
+  const continuation = page.locator(".fc .spans-days:visible").first();
+  await expect(continuation.locator(".range-edge")).toHaveText("4/12〜");
+  await expect(continuation).toHaveAttribute("title", /4\/12〜4\/14/);
+  await page.getByRole("checkbox", { name: "締切" }).uncheck();
+  await expect(page.getByText("締切を非表示中")).toBeVisible();
+  await expect(page.locator(".day-panel .row-link.cal-deadline")).toHaveCount(0);
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.getByRole("link", { name: "すべて表示" }).click();
+  await expect(page.locator(".day-panel .row-link.cal-deadline")).toHaveCount(3);
+  await expect(page.locator(".filter-summary")).toHaveCount(0);
+  await page.getByRole("button", { name: "絞り込み" }).click();
+  await expect(page.getByRole("checkbox", { name: "締切" })).toBeChecked();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
 });

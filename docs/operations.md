@@ -8,6 +8,10 @@ v0.9 のステージングと本番をセットアップする手順です。無
 | ステージング | `shibalab-schedule-staging` | `shibalab-schedule-staging` |
 | 本番 | `shibalab-schedule` | `shibalab-schedule-production` |
 
+## CLI の選択
+
+対応するリソース操作には Cloudflare CLI（`cf`）を優先する。現在のプロジェクトは `wrangler.jsonc` を使うため、開発・ビルド・デプロイは設定を移行するまで既存の Wrangler 手順を使う。
+
 ## 環境を設定する
 
 1. ステージングと本番で D1 を個別に作成し、`wrangler.jsonc` の各 `d1_databases` に対象の `database_id` を設定する。マイグレーション前に、対象のデータベース名と ID を照合する。既存のデータを更新する場合は、適用前に Time Travel の復元ポイントを確認する。

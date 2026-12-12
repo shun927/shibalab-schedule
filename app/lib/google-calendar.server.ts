@@ -525,7 +525,7 @@ export async function updateCalendarSettings(
   if (input.shareAvailability !== undefined) {
     statements.push(asMember(db, actor, circle, `
       insert into calendar_preferences (circle_id, user_id, share_availability)
-      select actor.circle_id, actor.user_id, ? from actor
+      select actor.circle_id, actor.user_id, ? from actor where true
       on conflict(circle_id, user_id) do update set share_availability = excluded.share_availability
     `, input.shareAvailability ? 1 : 0));
     if (!input.shareAvailability) {

@@ -1,10 +1,12 @@
 import { Check, ChevronRight, ExternalLink, Plus } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import { data, Link, redirect, useNavigation } from "react-router";
+import { data, Link, redirect, useLocation, useNavigation } from "react-router";
 import type { Route } from "./+types/events";
 import { Feedback, PageTitle, StatusMessage } from "../components/common";
 import { DateField, DateTimeFields, TimeField } from "../components/date-time";
 import { Form } from "../components/form";
+import { parseDraft } from "../lib/cli-draft";
+import type { CliDraft } from "../lib/cli-draft";
 import { membership } from "../lib/access.server";
 import { extractEventDraft, loadEventImport, saveEventImport, validateImportUrl } from "../lib/event-import.server";
 import type { EventImportDraft, FieldMethod } from "../lib/event-import.server";
@@ -130,8 +132,9 @@ function FieldSourceBadge({ method, id }: { method?: FieldMethod; id: string }) 
 }
 
 function EventEditor({
-  item, initialDate, back, importedDraft, actionData,
+  item, initialDate, back, importedDraft, actionData, cli,
 }: {
+  cli?: CliDraft;
   item?: CalendarEvent;
   initialDate: string;
   back: string;
@@ -143,32 +146,32 @@ function EventEditor({
   const draft = !item ? importedDraft : null;
   const fallbackVal = (key: string, fromItem?: string, fromDraft?: string) => actionData?.values?.[key] ?? fromItem ?? fromDraft ?? "";
 
-  const initialStart = fallbackVal("starts_on", item?.starts_on, draft?.fields.starts_on || initialDate);
+  const initialStart = fallbackVal("starts_on", item?.starts_on, draft?.fields.starts_on || cli?.start || initialDate);
   const initialEnd = fallbackVal(
     "ends_on",
     item ? dateKey(localDate(item.ends_before).minus({ days: 1 })) : undefined,
-    draft?.fields.ends_on || initialDate,
+    draft?.fields.ends_on || cli?.end || cli?.start || initialDate,
   );
   const [kind, setKind] = useState<"exhibition" | "other">(
     (actionData?.values?.kind === "other" || actionData?.values?.kind === "exhibition" ? actionData.values.kind : undefined)
-    ?? item?.kind ?? draft?.fields.kind ?? "exhibition",
+    ?? item?.kind ?? draft?.fields.kind ?? cli?.kind ?? "exhibition",
   );
   const [startsOn, setStartsOn] = useState(initialStart);
   const [endsOn, setEndsOn] = useState(initialEnd);
   const [sourceUrl, setSourceUrl] = useState(() => fallbackVal("source_url", item?.source_url, draft?.fields.source_url));
 
   const closedWeekdays = actionData?.closedWeekdays ?? item?.closed_weekdays ?? draft?.fields.closed_weekdays ?? [];
-  const opensAt = fallbackVal("opens_at", item?.opens_at?.slice(0, 5), draft?.fields.opens_at);
-  const closesAt = fallbackVal("closes_at", item?.closes_at?.slice(0, 5), draft?.fields.closes_at);
+  const opensAt = fallbackVal("opens_at", item?.opens_at?.slice(0, 5), draft?.fields.opens_at ?? cli?.open);
+  const closesAt = fallbackVal("closes_at", item?.closes_at?.slice(0, 5), draft?.fields.closes_at ?? cli?.close);
   const hoursVal = fallbackVal("hours", item?.hours, draft?.fields.hours);
   const closedDaysVal = fallbackVal("closed_days", item?.closed_days, draft?.fields.closed_days);
   const priceVal = fallbackVal("price", item?.price, draft?.fields.price);
   const reservationVal = fallbackVal("reservation", item?.reservation, draft?.fields.reservation);
-  const titleVal = fallbackVal("title", item?.title, draft?.fields.title);
-  const venueVal = fallbackVal("venue", item?.venue, draft?.fields.venue);
+  const titleVal = fallbackVal("title", item?.title, draft?.fields.title ?? cli?.title);
+  const venueVal = fallbackVal("venue", item?.venue, draft?.fields.venue ?? cli?.venue);
 
   const hasHours = Boolean(opensAt || closesAt || hoursVal || closedWeekdays.length || closedDaysVal);
-  const hasExtra = Boolean(priceVal || reservationVal || item?.deadline);
+  const hasExtra = Boolean(priceVal || reservationVal || item?.deadline || cli?.deadline);
   const isExhibition = kind === "exhibition";
 
   const methods = draft?.methodByField;
@@ -343,7 +346,7 @@ function EventEditor({
             </span>
             <textarea name="reservation" rows={2} maxLength={250} defaultValue={reservationVal} placeholder="例 日時指定チケットが必要" />
           </label>
-          <DateTimeFields name="deadline" label="締切（日本時間・任意）" defaultValue={item?.deadline ? timeInput(item.deadline) : undefined} />
+          <DateTimeFields name="deadline" label="締切（日本時間・任意）" defaultValue={item?.deadline ? timeInput(item.deadline) : cli?.deadline} />
         </div>
       </details>
 
@@ -359,15 +362,24 @@ function EventEditor({
 
 export default function Events({ loaderData: { base, events, item, edit, initialDate, importedDraft, back }, actionData }: Route.ComponentProps) {
   const typedAction = actionData as EventActionData | undefined;
+  const { hash } = useLocation();
+  const [ready, setReady] = useState(false);
+  useEffect(() => setReady(true), []);
+  const cli = ready && edit && !item && !importedDraft ? parseDraft(hash) : undefined;
   if (edit) {
-    return <EventEditor
-      key={item?.id ?? (importedDraft ? `import-${importedDraft.fetchedAt}` : "new")}
-      item={item}
-      initialDate={initialDate}
-      back={item ? `${base}/events/${item.id}` : back}
-      importedDraft={importedDraft}
-      actionData={typedAction}
-    />;
+    return <>
+      {cli === null && <Feedback message="下書きの形式が正しくありません。CLIで作り直してください。" />}
+      {cli && <p className="feedback">CLI の下書きです。内容を確認して保存してください。</p>}
+      <EventEditor
+        cli={cli ?? undefined}
+        key={item?.id ?? (importedDraft ? `import-${importedDraft.fetchedAt}` : cli ? hash : "new")}
+        item={item}
+        initialDate={initialDate}
+        back={item ? `${base}/events/${item.id}` : back}
+        importedDraft={importedDraft}
+        actionData={typedAction}
+      />
+    </>;
   }
   if (!item) return <div className="workspace-page stack narrow-page">
     <PageTitle title="イベント"><Link to={`${base}/events/new`} className="button primary"><Plus size={17} aria-hidden="true" />イベント登録</Link></PageTitle>

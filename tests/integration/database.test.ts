@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { getActivity, updateActivity } from "../../app/lib/activities.server";
+import { listFeedback, submitFeedback } from "../../app/lib/feedback.server";
 import { calendarWindow } from "../../app/lib/calendar.server";
 import { listEvents, saveEvent } from "../../app/lib/events.server";
 import { acceptInvite, activeMembership, createInvite, updateMember } from "../../app/lib/members.server";
@@ -43,6 +44,21 @@ async function newActiveMember() {
 }
 
 describe("P0 with D1 migrations", () => {
+  it("restricts feedback to active senders and same-circle administrators", async () => {
+    const sender = await newActiveMember();
+    const before = Number.MAX_SAFE_INTEGER;
+    await expect(submitFeedback(db, sender, circle, "  ")).rejects.toMatchObject({ status: 400 });
+    await expect(submitFeedback(db, sender, circle, "長".repeat(2001))).rejects.toMatchObject({ status: 400 });
+    await expect(submitFeedback(db, sender, anotherCircle, "別")).rejects.toThrow();
+    for (let i = 1; i <= 5; i++) await submitFeedback(db, sender, circle, " 提案 " + i);
+    await expect(submitFeedback(db, sender, circle, "連投")).rejects.toMatchObject({ status: 429 });
+    expect((await listFeedback(db, sender, circle, before)).items).toEqual([]);
+    expect((await listFeedback(db, fixtureActor(foreign), circle, before)).items).toEqual([]);
+    const inbox = await listFeedback(db, admin, circle, before);
+    expect(inbox.items).toHaveLength(5);
+    expect(inbox.items[0]).toMatchObject({ body: "提案 5", display_name: "学生" });
+  });
+
   it("consumes the final invitation only once and keeps pending members outside internal data", async () => {
     await expect(activeMembership(db, learner, circle)).resolves.toBeNull();
     await expect(listEvents(db, outsider, circle)).resolves.toEqual([]);

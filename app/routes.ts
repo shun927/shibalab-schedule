@@ -17,6 +17,7 @@ export default [
     route("activities/:activityId", "routes/activity.tsx"),
     route("activities/:activityId/calendar.ics", "routes/ics.ts"),
     route("members", "routes/members.tsx"),
+    route("feedback", "routes/feedback.tsx"),
     route("settings", "routes/settings.tsx"),
   ]),
 ] satisfies RouteConfig;

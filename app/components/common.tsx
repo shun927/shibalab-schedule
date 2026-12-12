@@ -5,8 +5,8 @@ import { Form } from "./form";
 
 export function Brand() {
   return <a className="brand" href="/" aria-label="ShibaLab Schedule トップ">
-    <span className="brand-mark" aria-hidden="true" />
-    <span>ShibaLab <strong>Schedule</strong></span>
+    <img className="brand-mark" src="/shibalab-logo.svg" alt="" width="36" height="26" />
+    <span>ShibaLab Schedule</span>
   </a>;
 }
 

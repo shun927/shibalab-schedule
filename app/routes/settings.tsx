@@ -1,4 +1,5 @@
-import { data } from "react-router";
+import { Check, CircleAlert } from "lucide-react";
+import { data, Link } from "react-router";
 import { z } from "zod";
 import type { Route } from "./+types/settings";
 import { ConfirmDialog, Feedback, PageTitle, StatusMessage } from "../components/common";
@@ -46,8 +47,8 @@ export async function action({ context, params }: Route.ActionArgs) {
     if (intent === "calendar_prefs") {
       const modeRaw = form.get("sync_mode");
       const syncMode = modeRaw !== null ? z.enum(["off", "not_declined", "going"]).parse(modeRaw) : undefined;
-      const shareRaw = form.get("share_availability");
-      const shareAvailability = shareRaw !== null ? shareRaw === "1" : undefined;
+      const shareRaw = form.getAll("share_availability");
+      const shareAvailability = shareRaw.length ? shareRaw.includes("1") : undefined;
       await updateCalendarSettings(state.env.DB, actor, circle.id, { syncMode, shareAvailability });
       return data({ saved: "Google カレンダーの設定を保存しました。", error: undefined });
     }
@@ -59,114 +60,103 @@ export async function action({ context, params }: Route.ActionArgs) {
   }
 }
 
+function ConnectionState({ active, reauth, children }: { active: boolean; reauth: boolean; children: string }) {
+  return <span className="permission-state" data-reauth={reauth || undefined}>
+    {reauth ? <CircleAlert size={15} aria-hidden="true" /> : active && <Check size={15} aria-hidden="true" />}
+    {children}
+  </span>;
+}
+
 export default function Settings({ loaderData, actionData }: Route.ComponentProps) {
   const { circle, connection, calendarConfigured, inAppBrowser, calendarBanner, calendarBannerIsError } = loaderData;
   const savedMessage = actionData && "saved" in actionData ? actionData.saved : (!calendarBannerIsError ? calendarBanner : undefined);
   const errorMessage = actionData?.error ?? (calendarBannerIsError ? calendarBanner : undefined);
 
-  return <div className="workspace-page stack narrow-page">
+  const needsAuth = connection?.status === "needs_reauth";
+  function permission(grant: "freebusy" | "write", title: string, granted = false) {
+    return <div className="calendar-setting-row">
+      <div className="permission-title">
+        <h3>{title}</h3>
+        <ConnectionState active={granted} reauth={granted && needsAuth}>
+          {granted ? (needsAuth ? "要再接続" : "許可済み") : "未許可"}
+        </ConnectionState>
+      </div>
+      <Form method="post" action="/auth/google-calendar/start">
+        <input type="hidden" name="circle_id" value={circle.id} />
+        <input type="hidden" name="grant" value={grant} />
+        <button type="submit" className="button secondary compact-button" aria-label={title + (granted ? (needsAuth ? "を再接続" : "を再許可") : "を許可")}>
+          {granted ? (needsAuth ? "再接続" : "再許可") : "許可する"}
+        </button>
+      </Form>
+    </div>;
+  }
+
+  return <div className="workspace-page stack narrow-page settings-page">
     <PageTitle title="設定" />
     <Feedback message={errorMessage} />
     <StatusMessage message={savedMessage} />
 
-    <section className="panel form-panel stack">
-      <h2>アカウント情報</h2>
-      <dl className="detail-list">
-        <div><dt>表示名</dt><dd>{circle.display_name}</dd></div>
-        <div><dt>サークル</dt><dd>{circle.name}</dd></div>
-        <div><dt>タイムゾーン</dt><dd>日本時間（Asia/Tokyo）</dd></div>
-      </dl>
-      <div className="settings-actions">
-        <Form method="post" action="/logout"><button type="submit" className="button secondary logout-button">ログアウト</button></Form>
+    <section className="account-summary" aria-label="アカウント情報">
+      <div>
+        <h2>{circle.display_name}</h2>
+        <p className="field-hint">{circle.name} · 日本時間（Asia/Tokyo）</p>
       </div>
+      <Form method="post" action="/logout"><button type="submit" className="button secondary compact-button">ログアウト</button></Form>
     </section>
 
-    <section className="panel form-panel stack compact" aria-labelledby="gcal-heading">
-      <h2 id="gcal-heading">Google カレンダー</h2>
+    <section className="settings-section stack compact" aria-labelledby="gcal-heading">
+      <div className="permission-title">
+        <h2 id="gcal-heading">Google カレンダー</h2>
+        {calendarConfigured && <ConnectionState active={!!connection} reauth={needsAuth}>
+          {!connection ? "未接続" : needsAuth ? "再接続が必要" : "接続中"}
+        </ConnectionState>}
+      </div>
+      {connection && <p className="connection-info">
+        <span>{connection.accountLabel}</span>
+        {connection.lastSyncedAt && <span>最終同期　{formatInstant(connection.lastSyncedAt)}</span>}
+      </p>}
       <p className="field-hint">
-        予定名は読み取りません。普段使っている Google アカウント（個人 Gmail も可）を接続でき、空き・予定ありの判定と専用カレンダー（ShibaLab Schedule）への登録だけに使います。
+        {!connection && "個人の Gmail も使えます。"}予定名は読み取りません。空き時間の確認と専用カレンダーへの登録は個別に許可できます。
       </p>
-
       {inAppBrowser && <p className="feedback">
         LINE・Discord 内ブラウザでは Google 連携を完了できません。Safari や Chrome などの外部ブラウザで開いてから接続してください。
       </p>}
-
       {!calendarConfigured ? (
         <p className="muted">この環境では Google カレンダー連携がまだ設定されていません。</p>
       ) : (
-        <div className="stack">
-          <dl className="detail-list">
-            <div>
-              <dt>状態</dt>
-              <dd>
-                {!connection ? "未接続"
-                  : connection.status === "needs_reauth" ? "再接続が必要"
-                    : `接続中（${connection.accountLabel}）`}
-              </dd>
-            </div>
-            {connection?.lastSyncedAt && <div>
-              <dt>最終同期</dt>
-              <dd>{formatInstant(connection.lastSyncedAt)}</dd>
-            </div>}
-          </dl>
-
-          <div className="calendar-setting-row">
-            <div className="stack tight">
-              <strong>空き時間の確認</strong>
-              <span className="muted">{connection?.hasFreeBusy ? "許可済み" : "未許可"}</span>
-            </div>
-            <Form method="post" action="/auth/google-calendar/start">
-              <input type="hidden" name="circle_id" value={circle.id} />
-              <input type="hidden" name="grant" value="freebusy" />
-              <button type="submit" className="button secondary compact-button">
-                {connection?.hasFreeBusy ? (connection.status === "needs_reauth" ? "再接続" : "再許可") : "空き時間の確認を許可"}
-              </button>
-            </Form>
-          </div>
-
-          <div className="calendar-setting-row">
-            <div className="stack tight">
-              <strong>確定予定の自動登録</strong>
-              <span className="muted">{connection?.hasWrite ? "許可済み（専用カレンダー）" : "未許可"}</span>
-            </div>
-            <Form method="post" action="/auth/google-calendar/start">
-              <input type="hidden" name="circle_id" value={circle.id} />
-              <input type="hidden" name="grant" value="write" />
-              <button type="submit" className="button secondary compact-button">
-                {connection?.hasWrite ? (connection.status === "needs_reauth" ? "再接続" : "再許可") : "自動登録を許可"}
-              </button>
-            </Form>
-          </div>
-
-          {connection && <Form method="post" className="stack compact">
-            <input type="hidden" name="intent" value="calendar_prefs" />
-            {connection.hasFreeBusy && <label className="checkbox-row">
-              <input type="hidden" name="share_availability" value="0" />
-              <input type="checkbox" name="share_availability" value="1" defaultChecked={connection.shareAvailability} />
-              <span>このサークルの候補集計に空き人数だけ共有する（3人以上で表示）</span>
+        <div className="calendar-preferences">
+          <div className="preference-block">
+            {permission("freebusy", "空き時間の確認", connection?.hasFreeBusy)}
+            {connection?.hasFreeBusy && <label className="checkbox-row">
+              <input type="hidden" form="calendar-prefs" name="share_availability" value="0" />
+              <input type="checkbox" form="calendar-prefs" name="share_availability" value="1" defaultChecked={connection.shareAvailability} />
+              <span>このサークルに空き人数を共有する（同意した人が3人以上の場合のみ）</span>
             </label>}
-            {connection.hasWrite && <fieldset className="segment-field">
-              <legend>自動登録する確定予定</legend>
-              <div className="segment-group">
+          </div>
+          <div className="preference-block">
+            {permission("write", "確定予定の自動登録", connection?.hasWrite)}
+            {connection?.hasWrite && <fieldset className="sync-target">
+              <legend className="sr-only">自動登録する確定予定</legend>
+              <div className="sync-options">
                 <label>
-                  <input type="radio" name="sync_mode" value="not_declined" defaultChecked={connection.syncMode === "not_declined"} />
+                  <input type="radio" form="calendar-prefs" name="sync_mode" value="not_declined" defaultChecked={connection.syncMode === "not_declined"} />
                   <span>不参加以外</span>
                 </label>
                 <label>
-                  <input type="radio" name="sync_mode" value="going" defaultChecked={connection.syncMode === "going"} />
+                  <input type="radio" form="calendar-prefs" name="sync_mode" value="going" defaultChecked={connection.syncMode === "going"} />
                   <span>参加のみ</span>
                 </label>
                 <label>
-                  <input type="radio" name="sync_mode" value="off" defaultChecked={connection.syncMode === "off"} />
+                  <input type="radio" form="calendar-prefs" name="sync_mode" value="off" defaultChecked={connection.syncMode === "off"} />
                   <span>オフ</span>
                 </label>
               </div>
             </fieldset>}
-            {(connection.hasFreeBusy || connection.hasWrite) && <div className="actions">
-              <button type="submit" className="button primary compact-button">連携設定を保存</button>
-            </div>}
+          </div>
+          {connection && (connection.hasFreeBusy || connection.hasWrite) && <Form method="post" id="calendar-prefs">
+            <input type="hidden" name="intent" value="calendar_prefs" />
+            <button type="submit" className="button secondary compact-button" aria-label="連携設定を保存">保存</button>
           </Form>}
-
           {connection && <div className="danger-zone">
             <ConfirmDialog
               trigger="Google カレンダーの接続を解除"
@@ -186,5 +176,14 @@ export default function Settings({ loaderData, actionData }: Route.ComponentProp
         </div>
       )}
     </section>
+
+    <section className="settings-section stack compact">
+      <h2>サポート</h2>
+      <Link to={`/c/${circle.id}/feedback`}>改善提案・不具合を送る{circle.role !== "member" && "／投稿を見る"}</Link>
+    </section>
+    {circle.role !== "member" && <details className="settings-section circle-admin">
+      <summary>サークル管理</summary>
+      <Link to={`/c/${circle.id}/members`}>メンバーの招待・承認・権限管理</Link>
+    </details>}
   </div>;
 }
