@@ -20,7 +20,7 @@ export async function expireRecords(db: D1Database, options: { guests?: boolean 
 }
 
 export async function expireP1Records(db: D1Database) {
-  const [imports, oauthFlows, jobs, availability, feedback] = await runQuery(db.batch([
+  const [imports, oauthFlows, jobs, availability, feedback, discordCodes, discordInteractions] = await runQuery(db.batch([
     db.prepare(`delete from event_imports where id in (
       select id from event_imports where expires_at <= ${dbNow} order by expires_at limit 500)`),
     db.prepare(`delete from calendar_oauth_flows where state_hash in (
@@ -31,6 +31,11 @@ export async function expireP1Records(db: D1Database) {
       select id from polls where state in ('closed', 'finalized', 'cancelled') or deadline <= ${dbNow})`),
     db.prepare(`delete from feedback where id in (
       select id from feedback where created_at <= ${dbNow} - ? order by created_at limit 500)`).bind(180 * dayMs),
+    db.prepare(`delete from discord_link_codes where code_hash in (
+      select code_hash from discord_link_codes where expires_at <= ${dbNow} order by expires_at limit 500)`),
+    // Signatures older than 5 minutes are rejected, so a day of interaction IDs covers every replay window.
+    db.prepare(`delete from discord_interactions where id in (
+      select id from discord_interactions where received_at <= ${dbNow} - ? order by received_at limit 500)`).bind(dayMs),
   ]));
   return {
     feedback: feedback.meta.changes,
@@ -38,5 +43,7 @@ export async function expireP1Records(db: D1Database) {
     oauthFlows: oauthFlows.meta.changes,
     jobs: jobs.meta.changes,
     availability: availability.meta.changes,
+    discordLinkCodes: discordCodes.meta.changes,
+    discordInteractions: discordInteractions.meta.changes,
   };
 }

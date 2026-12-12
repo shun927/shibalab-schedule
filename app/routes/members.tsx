@@ -4,6 +4,7 @@ import type { Route } from "./+types/members";
 import { ConfirmDialog, Feedback, PageTitle, ShareLink, StatusMessage } from "../components/common";
 import { Form } from "../components/form";
 import { membership } from "../lib/access.server";
+import { createDiscordLinkCode, discordConfigured, linkCodeMinutes, listDiscordChannels, scheduleDays, unlinkDiscordChannel } from "../lib/discord.server";
 import { ids } from "../lib/forms";
 import { createInvite, listMembers, revokeInvite, updateMember } from "../lib/members.server";
 import { actionError, randomToken, readForm, tokenHash } from "../lib/request.server";
@@ -15,32 +16,42 @@ const statuses = { pending: "承認待ち", active: "有効", suspended: "利用
 export async function loader({ context, params }: Route.LoaderArgs) {
   const { state, circle, actor } = await membership(context, params.circleId);
   if (circle.role === "member") throw new Response(null, { status: 403 });
-  const result = await listMembers(state.env.DB, actor, circle.id);
-  return { result, role: circle.role };
+  const [result, channels] = await Promise.all([listMembers(state.env.DB, actor, circle.id),
+    discordConfigured(state.env) ? listDiscordChannels(state.env.DB, actor, circle.id) : null]);
+  return { result, role: circle.role, discord: channels && { channels, codeMinutes: linkCodeMinutes, scheduleDays } };
 }
 
-const savedMessages = { revoke: "招待リンクを失効しました。", active: "メンバーを更新しました。", suspended: "利用を停止しました。" } as const;
+const savedMessages = {
+  revoke: "招待リンクを失効しました。", active: "メンバーを更新しました。", suspended: "利用を停止しました。",
+  discord_unlink: "Discord チャンネルの連携を解除しました。",
+} as const;
 
 export async function action({ context, params }: Route.ActionArgs) {
   const { state, circle, actor } = await membership(context, params.circleId);
   if (circle.role === "member") throw new Response(null, { status: 403 });
   const form = await readForm(state);
   try {
-    const intent = z.enum(["invite", "revoke", "active", "suspended"]).parse(form.get("intent"));
+    const intent = z.enum(["invite", "revoke", "active", "suspended", "discord_code", "discord_unlink"]).parse(form.get("intent"));
     if (intent === "invite") {
       const token = randomToken();
       await createInvite(state.env.DB, actor, circle.id, await tokenHash(token),
         z.coerce.number().int().min(1).max(30).parse(form.get("days")),
         z.coerce.number().int().min(1).max(100).parse(form.get("uses")));
-      return data({ invite: `${state.origin}/invite/${token}`, saved: undefined, error: undefined });
+      return data({ invite: `${state.origin}/invite/${token}`, discordCode: undefined, saved: undefined, error: undefined });
+    }
+    if (intent === "discord_code") {
+      if (!discordConfigured(state.env)) throw new Response(null, { status: 404 });
+      const discordCode = await createDiscordLinkCode(state.env.DB, actor, circle.id);
+      return data({ invite: undefined, discordCode, saved: undefined, error: undefined });
     }
     if (intent === "revoke") await revokeInvite(state.env.DB, actor, circle.id, z.string().regex(/^[a-f\d]{12}$/).parse(form.get("code")));
+    else if (intent === "discord_unlink") await unlinkDiscordChannel(state.env.DB, actor, circle.id, z.string().regex(/^\d{17,20}$/).parse(form.get("channel")));
     else await updateMember(state.env.DB, actor, circle.id, ids.parse(form.get("user")), intent, z.enum(["admin", "member"]).parse(form.get("role")));
-    return data({ invite: undefined, saved: savedMessages[intent], error: undefined });
+    return data({ invite: undefined, discordCode: undefined, saved: savedMessages[intent], error: undefined });
   } catch (error) { return actionError(error); }
 }
 
-export default function Members({ loaderData: { result, role }, actionData }: Route.ComponentProps) {
+export default function Members({ loaderData: { result, role, discord }, actionData }: Route.ComponentProps) {
   const orderedMembers = [...result.members].sort((a, b) => {
     const rank = (status: string) => status === "pending" ? 0 : status === "active" ? 1 : 2;
     return rank(a.status) - rank(b.status);
@@ -86,6 +97,26 @@ export default function Members({ loaderData: { result, role }, actionData }: Ro
           </ConfirmDialog>}
         </div>}
       </li>)}</ul>
+    </section>
+    <section className="panel form-panel stack compact"><h2>Discord 連携</h2>
+      {!discord ? <p className="muted">この環境では Discord 連携がまだ設定されていません。</p> : <>
+        <p className="field-hint">連携したチャンネルでは、/予定 で今後{discord.scheduleDays}日の確定予定のタイトルと日時を誰でも表示できます。</p>
+        <Form method="post"><button type="submit" className="button primary" name="intent" value="discord_code">連携コードを発行</button></Form>
+        {actionData && "discordCode" in actionData && actionData.discordCode && <div className="share-box">
+          <label className="field-label"><span className="label-text">連携コード</span>
+            <input readOnly value={actionData.discordCode} autoFocus onFocus={event => event.currentTarget.select()} /></label>
+          <p className="field-hint">連携するチャンネルで /連携 を実行し、このコードを入力してください。{discord.codeMinutes}分間有効で、この画面でのみ表示されます。</p>
+        </div>}
+        {discord.channels.length ? <ul className="item-list result-list">{discord.channels.map(channel => <li key={channel.channel_id}>
+          <div><strong>#{channel.channel_name || channel.channel_id}</strong>
+            <span className="muted">サーバー {channel.guild_id} · {formatInstant(channel.linked_at)} に連携</span></div>
+          <ConfirmDialog trigger="解除" title={`#${channel.channel_name || channel.channel_id} の連携を解除しますか？`}
+            confirm="解除する" triggerClassName="button text-button danger-text" confirmClassName="button danger">
+            <input type="hidden" name="channel" value={channel.channel_id} />
+            <input type="hidden" name="intent" value="discord_unlink" />
+          </ConfirmDialog>
+        </li>)}</ul> : <p className="muted">連携しているチャンネルはありません。</p>}
+      </>}
     </section>
   </div>;
 }
