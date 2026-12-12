@@ -1050,7 +1050,8 @@ dialog::backdrop { overflow: hidden; overscroll-behavior: contain; }
 @media (max-width: 360px) {
   .mobile-topbar { gap: .2rem; padding-inline: .65rem; }
   .mobile-topbar .brand { gap: .25rem; font-size: .82rem; }
-  .mobile-topbar .header-status-chip { padding-inline: .28rem; }
+  /* Wider system fonts (e.g. on Linux) leave less room: the name truncates first, down to a 44px tap target. */
+  .mobile-topbar .header-status-chip { padding-inline: .28rem; min-width: 2.75rem; }
   .date-time-fields, .candidate-fields { grid-template-columns: minmax(0, 1fr); }
   .view-toggle a { min-width: 2.35rem; padding-inline: .45rem; }
   .calendar-header-right .filter-toggle { padding-inline: .4rem; }
