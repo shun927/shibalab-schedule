@@ -163,7 +163,7 @@ node scripts/schedule.mjs batch "https://example.com/c/CIRCLE_ID" events.json
 
 1. [Discord Developer Portal](https://discord.com/developers/applications) でアプリを作り、Public Key・Application ID・Bot Token を `.dev.vars`（staging・production では Workers の Secrets）に設定する。
 2. Interactions Endpoint URL に `<APP_ORIGIN>/api/v1/webhooks/discord` を登録する。Discord から届く必要があるため、公開環境（staging など）で設定する。
-3. `pnpm discord:commands` でコマンドを登録する。全サーバーへの反映には時間がかかるため、試すときは `pnpm discord:commands --guild <サーバーID>` でそのサーバーにだけ登録する。
+3. `pnpm discord:commands` でコマンドを登録する。全サーバーへの反映には時間がかかるため、試すときは `pnpm discord:commands --guild <サーバーID>` でそのサーバーにだけ登録する。登録はアプリのコマンド一覧を丸ごと上書き（`PUT`）するため、このプロジェクト専用の Discord アプリを使う（既存のコマンドは消える）。
 4. OAuth2 の URL Generator で `applications.commands` スコープを選んだ招待 URL からサーバーに追加する。Bot 権限と Message Content Intent は不要。
 5. サークルの管理者が「設定 → サークル管理」のメンバー画面で連携コードを発行し、「サーバー管理」権限を持つ人が連携したいチャンネルで `/連携` にコードを入力する。コードの有効期限は15分で、1回だけ使える。解除はメンバー画面から行う。
 

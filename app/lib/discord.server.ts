@@ -105,8 +105,15 @@ const scheduleLimit = 10;
 
 type ScheduleRow = { title: string; starts_at: number; ends_at: number };
 
+export type ChannelSchedule = {
+  circle: { id: string; name: string };
+  /** True when more activities exist than `activities` holds. */
+  more: boolean;
+  activities: { title: string; starts_at: string; ends_at: string }[];
+};
+
 /** Confirmed, not cancelled activities overlapping the next 30 days for the circle linked to this channel; null when unlinked. */
-export async function channelSchedule(db: D1Database, guildId: string, channelId: string) {
+export async function channelSchedule(db: D1Database, guildId: string, channelId: string): Promise<ChannelSchedule | null> {
   const [linked, activities] = await runQuery(db.batch([
     db.prepare(`select c.id, c.name from discord_channels d join circles c on c.id = d.circle_id
       where d.channel_id = ? and d.guild_id = ?`).bind(channelId, guildId),
@@ -144,6 +151,7 @@ const applicationCommand = 2;
 const ephemeral = 1 << 6;
 const manageGuild = (1n << 3n) | (1n << 5n); // ADMINISTRATOR | MANAGE_GUILD
 const maxInteractionBytes = 65_536;
+export const maxMessageLength = 2_000;
 
 /** Discord markdown treats a backslash before any punctuation as a literal character. */
 const plain = (value: string) => value.replace(/\s+/g, " ").replace(/[\\*_~`|>#[\]()<@:]/g, "\\$&");
@@ -154,17 +162,32 @@ function reply(content: string) {
 
 const notLinked = "このチャンネルはサークルと連携されていません。管理者が Web の「メンバー」画面で連携コードを発行し、/連携（/link）で連携してください。";
 
+const moreActivities = "ほかにも予定があります。";
+
+/**
+ * Renders `/schedule` within Discord's message limit. Activities are added in order while they fit; when one is dropped
+ * (or the query had more), the notice and the Web link are always kept.
+ */
+export function formatScheduleMessage(schedule: ChannelSchedule, origin: string) {
+  const header = `**${plain(schedule.circle.name)}** の今後${scheduleDays}日の確定予定`;
+  const link = `<${origin}/c/${schedule.circle.id}>`;
+  if (!schedule.activities.length) return [header, "予定はありません。", link].join("\n");
+  const lines = schedule.activities.map(activity => `- ${formatSlot(activity)}　${plain(activity.title)}`);
+  const full = [header, ...lines, link].join("\n");
+  if (!schedule.more && full.length <= maxMessageLength) return full;
+  const shown: string[] = [];
+  let length = header.length + 1 + moreActivities.length + 1 + link.length;
+  for (const line of lines) {
+    if (length + line.length + 1 > maxMessageLength) break;
+    shown.push(line);
+    length += line.length + 1;
+  }
+  return [header, ...shown, moreActivities, link].join("\n");
+}
+
 async function scheduleMessage(db: D1Database, guildId: string, channelId: string, origin: string) {
   const schedule = await channelSchedule(db, guildId, channelId);
-  if (!schedule) return notLinked;
-  return [
-    `**${plain(schedule.circle.name)}** の今後${scheduleDays}日の確定予定`,
-    ...(schedule.activities.length
-      ? schedule.activities.map(activity => `- ${formatSlot(activity)}　${plain(activity.title)}`)
-      : ["予定はありません。"]),
-    ...(schedule.more ? ["ほかにも予定があります。"] : []),
-    `<${origin}/c/${schedule.circle.id}>`,
-  ].join("\n");
+  return schedule ? formatScheduleMessage(schedule, origin) : notLinked;
 }
 
 async function linkMessage(db: D1Database, interaction: Interaction, guildId: string, channelId: string) {
@@ -186,6 +209,7 @@ async function linkMessage(db: D1Database, interaction: Interaction, guildId: st
 export async function handleDiscordInteraction(env: Pick<Env, "DB" | "DISCORD_PUBLIC_KEY">, request: Request, origin: string) {
   const key = publicKey(env);
   if (!key) return new Response(null, { status: 404 });
+  if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
   const body = await readBodyBytes(request, maxInteractionBytes);
   if (!body) return new Response(null, { status: 413 });
   const signature = request.headers.get("X-Signature-Ed25519");

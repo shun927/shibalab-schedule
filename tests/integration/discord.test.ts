@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createDiscordLinkCode, handleDiscordInteraction, listDiscordChannels, unlinkDiscordChannel } from "../../app/lib/discord.server";
+import {
+  type ChannelSchedule, createDiscordLinkCode, formatScheduleMessage, handleDiscordInteraction, listDiscordChannels, maxMessageLength,
+  unlinkDiscordChannel,
+} from "../../app/lib/discord.server";
 import { DatabaseError } from "../../app/lib/db.server";
 import { pollDetail } from "../../app/lib/poll-read.server";
 import { managePoll, savePoll } from "../../app/lib/poll-write.server";
@@ -67,6 +70,9 @@ describe("Discord interactions endpoint", () => {
     const pong = await deliver(await signed(ping));
     expect(pong.status).toBe(200);
     expect(await pong.json()).toEqual({ type: 1 });
+    const put = await deliver(new Request(await signed(ping), { method: "PUT" }));
+    expect(put.status).toBe(405);
+    expect(put.headers.get("Allow")).toBe("POST");
   });
 
   it("links a channel with a one-time admin code and requires Manage Server", async () => {
@@ -130,5 +136,47 @@ describe("Discord interactions endpoint", () => {
     await expect(unlinkDiscordChannel(db, fixtureActor(foreign), anotherCircle, channel)).rejects.toBeInstanceOf(DatabaseError);
     await unlinkDiscordChannel(db, fixtureActor(owner), circle, channel);
     expect(await content(await deliver(await signed(command("schedule"))))).toContain("連携されていません");
+  });
+});
+
+describe("/schedule message length", () => {
+  const more = "ほかにも予定があります。";
+  const link = `<${origin}/c/${circle}>`;
+  const schedule = (titles: string[], hasMore = false): ChannelSchedule => ({
+    circle: { id: circle, name: "ShibaLab" },
+    more: hasMore,
+    activities: titles.map((title, index) => ({
+      title, starts_at: `2026-12-${String(20 + index).padStart(2, "0")}T01:00:00Z`, ends_at: `2026-12-${String(20 + index).padStart(2, "0")}T03:00:00Z`,
+    })),
+  });
+  /** Titles (at most 120 characters each) whose escaped lines add exactly `extra` characters to an all-empty-title message. */
+  const titlesAdding = (extra: number) => Array.from({ length: 10 }, () => {
+    const escaped = Math.min(240, extra);
+    extra -= escaped;
+    return "*".repeat(Math.floor(escaped / 2)) + "a".repeat(escaped % 2);
+  });
+
+  it("keeps every activity when the message is exactly at the limit", () => {
+    const base = formatScheduleMessage(schedule(Array(10).fill("")), origin).length;
+    const message = formatScheduleMessage(schedule(titlesAdding(maxMessageLength - base)), origin);
+    expect(message.length).toBe(maxMessageLength);
+    expect(message.split("\n").filter(line => line.startsWith("- "))).toHaveLength(10);
+    expect(message).not.toContain(more);
+    expect(message.endsWith(link)).toBe(true);
+  });
+
+  it("drops whole activities but keeps the notice and link one character over the limit", () => {
+    const base = formatScheduleMessage(schedule(Array(10).fill("")), origin).length;
+    const message = formatScheduleMessage(schedule(titlesAdding(maxMessageLength - base + 1)), origin);
+    expect(message.length).toBeLessThanOrEqual(maxMessageLength);
+    expect(message.split("\n").filter(line => line.startsWith("- ")).length).toBeLessThan(10);
+    expect(message.endsWith(`${more}\n${link}`)).toBe(true);
+  });
+
+  it("stays within the limit for ten 120-character titles that are all escaped", () => {
+    const message = formatScheduleMessage(schedule(Array(10).fill("*_".repeat(60)), true), origin);
+    expect(message.length).toBeLessThanOrEqual(maxMessageLength);
+    expect(message.split("\n").filter(line => line.startsWith("- ")).length).toBeGreaterThan(0);
+    expect(message.endsWith(`${more}\n${link}`)).toBe(true);
   });
 });
