@@ -9,6 +9,7 @@ export default [
   route("auth/google-calendar/callback", "routes/calendar-oauth-callback.ts"),
   route("logout", "routes/logout.ts"),
   route("invite/:token", "routes/invite.tsx"),
+  route("api/v1/webhooks/discord", "routes/discord-webhook.ts"),
   route("p/:token", "routes/guest.tsx"),
   route("c/:circleId", "routes/circle.tsx", [
     index("routes/calendar.tsx"),

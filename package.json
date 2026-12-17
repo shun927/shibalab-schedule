@@ -14,7 +14,8 @@
     "typecheck": "pnpm typegen && tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "pnpm build && playwright test",
-    "release:check": "node scripts/check-release.mjs"
+    "release:check": "node scripts/check-release.mjs",
+    "discord:commands": "node --env-file-if-exists=.dev.vars scripts/discord-commands.mjs"
   },
   "dependencies": {
     "@fullcalendar/core": "6.1.22",

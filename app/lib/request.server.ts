@@ -121,30 +121,41 @@ async function parseForm(state: RequestState) {
   if (contentType !== "application/x-www-form-urlencoded") {
     throw formRejection(state, 415, "form_type_unsupported", "この送信形式には対応していません。");
   }
-  const tooLarge = () => formRejection(state, 413, "form_too_large", "送信内容が大きすぎます。");
-  if (Number(state.request.headers.get("Content-Length")) > maxFormBytes) throw tooLarge();
-  const reader = state.request.clone().body?.getReader();
-  const decoder = new TextDecoder();
-  let body = "";
+  const body = await readBodyBytes(state.request.clone(), maxFormBytes);
+  if (!body) throw formRejection(state, 413, "form_too_large", "送信内容が大きすぎます。");
+  const form = new URLSearchParams(new TextDecoder().decode(body));
+  if (!await validCsrf(state, form.get("csrf"))) {
+    throw formRejection(state, 403, "form_csrf_invalid", "ページを開き直してから送信してください。");
+  }
+  form.delete("csrf");
+  return form;
+}
+
+/** Reads the whole body, or returns null as soon as it exceeds `limit` bytes. */
+export async function readBodyBytes(request: Pick<Request, "headers" | "body">, limit: number) {
+  if (Number(request.headers.get("Content-Length")) > limit) return null;
+  const reader = request.body?.getReader();
+  const chunks: Uint8Array[] = [];
   let size = 0;
   if (reader) {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > maxFormBytes) {
+      if (size > limit) {
         void reader.cancel().catch(() => {});
-        throw tooLarge();
+        return null;
       }
-      body += decoder.decode(value, { stream: true });
+      chunks.push(value);
     }
   }
-  const form = new URLSearchParams(body + decoder.decode());
-  if (!await validCsrf(state, form.get("csrf"))) {
-    throw formRejection(state, 403, "form_csrf_invalid", "ページを開き直してから送信してください。");
+  const body = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
   }
-  form.delete("csrf");
-  return form;
+  return body;
 }
 
 export function actionError(error: unknown) {

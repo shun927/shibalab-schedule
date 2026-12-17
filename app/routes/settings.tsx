@@ -183,7 +183,7 @@ export default function Settings({ loaderData, actionData }: Route.ComponentProp
     </section>
     {circle.role !== "member" && <details className="settings-section circle-admin">
       <summary>サークル管理</summary>
-      <Link to={`/c/${circle.id}/members`}>メンバーの招待・承認・権限管理</Link>
+      <Link to={`/c/${circle.id}/members`}>メンバーの招待・承認・権限管理、Discord 連携</Link>
     </details>}
   </div>;
 }

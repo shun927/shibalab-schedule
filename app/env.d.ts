@@ -7,4 +7,5 @@ interface Env {
   GOOGLE_CALENDAR_CLIENT_ID?: string;
   GOOGLE_CALENDAR_CLIENT_SECRET?: string;
   CALENDAR_TOKEN_KEY?: string;
+  DISCORD_PUBLIC_KEY?: string;
 }

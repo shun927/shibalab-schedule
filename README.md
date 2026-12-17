@@ -51,6 +51,9 @@ Cloudflare Workers + D1（SQLite）のフルマネージド構成で動作し、
   - 招待リンク発行と管理者承認によるメンバー管理（オーナー／管理者／メンバー）。管理画面は管理者だけが「設定 → サークル管理」から開ける
 - **改善提案フォーム**
   - メンバーが改善点や不具合を投稿し、同じサークルの管理者だけが閲覧（180日後に自動削除）
+- **Discord 連携（HTTP Interactions）**
+  - 管理者がメンバー画面で発行する一回限りの連携コードと `/連携`（`/link`）で、Discord のチャンネルをサークルに紐付け
+  - 連携したチャンネルで `/予定`（`/schedule`）を実行すると、今後30日の確定予定のタイトルと日時を本人にだけ表示
 
 ## 技術スタック
 
@@ -116,6 +119,8 @@ cp .dev.vars.example .dev.vars
 | `CALENDAR_TOKEN_KEY`（任意） | Google Calendar の refresh token 暗号化用 32 バイト鍵（base64） |
 | `AI_PROVIDER` / `AI_MODEL` / `OPENAI_API_KEY`（任意） | 既定は Cloudflare Workers AI（`env.AI`）。`AI_PROVIDER=openai` と `OPENAI_API_KEY` を設定すると OpenAI Responses API（`store: false`）へ切替可 |
 | `EVENT_IMPORT_ALLOWLIST`（任意） | URL 取り込み対象を特定ドメインに限定したい場合のカンマ区切りホスト一覧（未設定時は公開 HTTPS サイト全般を SSRF 検証付きで許可） |
+| `DISCORD_PUBLIC_KEY`（任意） | Discord アプリの Public Key。設定すると `/api/v1/webhooks/discord` が有効になる |
+| `DISCORD_APPLICATION_ID` / `DISCORD_BOT_TOKEN`（任意） | スラッシュコマンド登録（`pnpm discord:commands`）用。Worker は使わない |
 
 ### 3. ローカル D1 のマイグレーションと起動
 
@@ -153,6 +158,16 @@ node scripts/schedule.mjs batch "https://example.com/c/CIRCLE_ID" events.json
 ```
 
 日付・時刻は日本時間。最終日を含み、終了日の省略時は単日になる。種類は既定で `exhibition`。出力した URL をログイン済みのブラウザで開き、登録内容を確認して「保存」を押す。ログイン画面に移動した場合はログイン後に元の URL を開き直す。CLI は通信せず、下書きを URL のフラグメントに含める。履歴や共有したリンクには入力内容が残るので取り扱いに注意する。
+
+## Discord 連携
+
+1. [Discord Developer Portal](https://discord.com/developers/applications) でアプリを作り、Public Key・Application ID・Bot Token を `.dev.vars`（staging・production では Workers の Secrets）に設定する。
+2. Interactions Endpoint URL に `<APP_ORIGIN>/api/v1/webhooks/discord` を登録する。Discord から届く必要があるため、公開環境（staging など）で設定する。
+3. `pnpm discord:commands` でコマンドを登録する。全サーバーへの反映には時間がかかるため、試すときは `pnpm discord:commands --guild <サーバーID>` でそのサーバーにだけ登録する。登録はアプリのコマンド一覧を丸ごと上書き（`PUT`）するため、このプロジェクト専用の Discord アプリを使う（既存のコマンドは消える）。
+4. OAuth2 の URL Generator で `applications.commands` スコープを選んだ招待 URL からサーバーに追加する。Bot 権限と Message Content Intent は不要。
+5. サークルの管理者が「設定 → サークル管理」のメンバー画面で連携コードを発行し、「サーバー管理」権限を持つ人が連携したいチャンネルで `/連携` にコードを入力する。コードの有効期限は15分で、1回だけ使える。解除はメンバー画面から行う。
+
+Webhook は署名（Ed25519）と5分以内のタイムスタンプを検証し、interaction ID で重複を排除する。返信はすべて実行した人にだけ表示し、メンションを無効にする。Discord ID やサーバーへの参加を Web の所属としては扱わない。連携したチャンネルでは誰でも `/予定` を実行できるが、表示するのは確定予定のタイトルと日時、サークル名、Web のカレンダーへのリンクだけで、メンバー名・回答・調整中の企画は含めない。更新時は Worker の切り替え前に D1 の `0004_discord.sql` まで適用する。
 
 ## テスト・検証
 
