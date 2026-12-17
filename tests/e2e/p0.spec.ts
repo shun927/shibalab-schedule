@@ -112,7 +112,7 @@ test("chooses a candidate date with the keyboard before setting a deadline", asy
   await expect(vote).toBeChecked();
 });
 
-test("approves an invited member and takes a 30-candidate guest poll through ICS", async ({ page, browser }) => {
+test("joins via an invite link without approval and takes a 30-candidate guest poll through ICS", async ({ page, browser }) => {
   await signIn(page.context(), owner);
   const base = `/c/${circle}`;
   await page.goto(`${base}/members`);
@@ -124,17 +124,16 @@ test("approves an invited member and takes a 30-candidate guest poll through ICS
     await memberPage.route("https://accounts.google.com/**", route => route.fulfill({ body: "Google OAuth test destination" }));
     await memberPage.goto(invite);
     await expect(memberPage.getByRole("heading", { name: "ログイン" })).toBeVisible();
+    await expect(memberPage.getByText(`@${fixtureDomain}`)).toBeVisible();
     await googleCallback(memberPage, student, fixtureDomain);
-    await expect(memberPage.getByRole("heading", { name: "招待を受ける" })).toBeVisible();
+    await expect(memberPage.getByRole("heading", { name: /に参加/ })).toBeVisible();
     await memberPage.getByRole("textbox", { name: "表示名" }).fill("学生テスター");
-    await memberPage.getByRole("button", { name: "招待を受ける" }).click();
-    await expect(memberPage.getByText("承認待ち")).toBeVisible();
+    await memberPage.getByRole("button", { name: "参加する" }).click();
+    await expect(memberPage).toHaveURL(`${origin}${base}`);
+    await expect(memberPage.getByRole("heading", { name: "カレンダー" })).toBeVisible();
     await page.reload();
     const member = page.getByRole("listitem").filter({ hasText: "学生テスター" });
-    await member.getByRole("button", { name: "承認" }).click();
     await expect(member.getByText("メンバー · 有効")).toBeVisible();
-    await memberPage.goto("/");
-    await expect(memberPage.getByRole("heading", { name: "カレンダー" })).toBeVisible();
     await memberPage.goto(`${base}/settings`);
     await expect(memberPage.getByText("サークル管理")).toHaveCount(0);
     expect((await memberPage.request.get(`${base}/members`)).status()).toBe(403);
@@ -383,10 +382,10 @@ test("returns 404 for malformed and unknown identifiers inside a circle", async 
   expect((await page.request.get(`/c/${anotherCircle}`)).status()).toBe(404);
 });
 
-test("handles pending members, revoked invites and unusable invite links", async ({ page, browser }) => {
+test("handles instant invites, member suspension, revoked invites and unusable invite links", async ({ page, browser }) => {
   await signIn(page.context(), owner);
   await page.goto(`/c/${circle}/members`);
-  const pending = await createInvite(page);
+  const activeInvite = await createInvite(page);
   const revoked = await createInvite(page);
   await page.locator("form").filter({ has: page.locator(`input[name="code"][value="${revoked.code}"]`) })
     .getByRole("button", { name: "失効" }).click();
@@ -403,30 +402,29 @@ test("handles pending members, revoked invites and unusable invite links", async
       await expect(outsiderPage.getByText("この招待リンクは利用できません。")).toBeVisible();
       await expect(outsiderPage.getByRole("textbox", { name: "表示名" })).toHaveCount(0);
     }
-    await outsiderPage.goto(pending.url);
+    await outsiderPage.goto(activeInvite.url);
     await outsiderPage.getByRole("textbox", { name: "表示名" }).fill("外部テスター");
-    await outsiderPage.getByRole("button", { name: "招待を受ける" }).click();
-    await expect(outsiderPage).toHaveURL(`${origin}/c/${anotherCircle}`);
-    expect((await outsiderPage.request.get(`/c/${circle}`)).status()).toBe(404);
+    await outsiderPage.getByRole("button", { name: "参加する" }).click();
+    await expect(outsiderPage).toHaveURL(`${origin}/c/${circle}`);
+    expect((await outsiderPage.request.get(`/c/${circle}`)).status()).toBe(200);
 
     await page.reload();
     const member = page.getByRole("listitem").filter({ hasText: "外部テスター" });
-    await expect(member.getByText("メンバー · 承認待ち")).toBeVisible();
-    await expect(member.getByRole("button", { name: "承認" })).toBeVisible();
+    await expect(member.getByText("メンバー · 有効")).toBeVisible();
     await member.getByRole("button", { name: "利用停止", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "外部テスターさんの利用を停止しますか？" });
     await expect(dialog.getByRole("button", { name: "キャンセル" })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
     await expect(member.getByRole("button", { name: "利用停止", exact: true })).toBeFocused();
-    await expect(member.getByText("メンバー · 承認待ち")).toBeVisible();
+    await expect(member.getByText("メンバー · 有効")).toBeVisible();
     await member.getByRole("button", { name: "利用停止", exact: true }).click();
     await dialog.getByRole("button", { name: "利用停止する" }).click();
     await expect(member.getByText("メンバー · 利用停止中")).toBeVisible();
     await expect(page.getByRole("status").filter({ hasText: "利用を停止しました。" })).toBeVisible();
 
-    // The used invite now belongs to an existing membership, so it returns home without showing the form.
-    await outsiderPage.goto(pending.url);
+    // The suspended member loses access and cannot reactivate via the invite link.
+    await outsiderPage.goto(activeInvite.url);
     await expect(outsiderPage).toHaveURL(`${origin}/c/${anotherCircle}`);
     expect((await outsiderPage.request.get(`/c/${circle}`)).status()).toBe(404);
   } finally { await outsider.close(); }
@@ -772,7 +770,7 @@ test("groups connected settings, saves both preferences and keeps administration
   await page.reload();
   await expect(share).not.toBeChecked();
   await page.getByText("サークル管理", { exact: true }).click();
-  await page.getByRole("link", { name: /招待・承認/ }).click();
+  await page.getByRole("link", { name: /招待・権限管理/ }).click();
   await expect(page).toHaveURL(/\/members$/);
 });
 

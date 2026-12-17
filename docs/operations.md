@@ -15,7 +15,7 @@ v0.9 のステージングと本番をセットアップする手順です。無
 ## 環境を設定する
 
 1. ステージングと本番で D1 を個別に作成し、`wrangler.jsonc` の各 `d1_databases` に対象の `database_id` を設定する。マイグレーション前に、対象のデータベース名と ID を照合する。既存のデータを更新する場合は、適用前に Time Travel の復元ポイントを確認する。
-2. ステージングでは `https://shibalab-schedule-staging.sk42.workers.dev` とテスト用データを使う。本番用にカスタムドメインを用意する。Google OAuth クライアントと Turnstile ウィジェットは環境別に作る。Google OAuth の同意画面に表示するアプリ名は「ShibaLab Schedule」とし、各環境の `APP_ORIGIN` と `/auth/google/callback` を連結した URL を登録する。
+2. ステージングでは `https://shibalab-schedule-staging.sk42.workers.dev` とテスト用データを使う。本番用にカスタムドメインを用意する。Google OAuth クライアントと Turnstile ウィジェットは環境別に作る。Google OAuth の同意画面に表示するアプリ名は「ShibaLab Schedule」とし、各環境の `APP_ORIGIN` と `/auth/google/callback` を連結した URL を登録する。大学アカウントへ展開する前に、同意画面の公開ステータス・ブランド表示設定、大学 Google Workspace 側の外部アプリ利用制限、および Google Calendar 連携（別スコープ）の公開・審査要件を確認する。
 3. 設定と秘密値を環境別に登録する。本番の `workers.dev` と各環境のプレビュー URL は無効にする。
 
 | 設定 | 用途 |
@@ -38,7 +38,7 @@ v0.9 のステージングと本番をセットアップする手順です。無
 
 ### 初回オーナー
 
-指定した大学アカウントで先にログインし、運用者が本人と `profiles` の Google `sub` を照合する。`profiles.id` と新規サークルの UUID を確定し、対象 D1 で次を実行する。ローカルで試す場合も同じ SQL をローカルの `DB` に適用する。以後は画面の招待と承認で登録する。
+指定した大学アカウントで先にログインし、運用者が本人と `profiles` の Google `sub` を照合する。`profiles.id` と新規サークルの UUID を確定し、対象 D1 で次を実行する。ローカルで試す場合も同じ SQL をローカルの `DB` に適用する。以後は画面で発行した招待リンクからメンバーが直接参加できる。承認制から即時参加へ切り替える際は、デプロイ前に既存の有効な招待リンクをすべて失効させ、必要に応じて最小限の期限・人数で再発行する。リンク失効後も参加済みの所属は残るため、不要な所属はメンバー画面から個別に利用停止する。
 
 ```sql
 insert into circles (id, name)
