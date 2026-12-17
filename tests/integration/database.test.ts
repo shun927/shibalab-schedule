@@ -3,7 +3,7 @@ import { getActivity, updateActivity } from "../../app/lib/activities.server";
 import { listFeedback, submitFeedback } from "../../app/lib/feedback.server";
 import { calendarWindow } from "../../app/lib/calendar.server";
 import { listEvents, saveEvent } from "../../app/lib/events.server";
-import { acceptInvite, activeMembership, createInvite, updateMember } from "../../app/lib/members.server";
+import { acceptInvite, activeMembership, createInvite, revokeInvite, updateMember } from "../../app/lib/members.server";
 import { guestMemberLink, guestPoll, pollDetail } from "../../app/lib/poll-read.server";
 import { managePoll, savePoll } from "../../app/lib/poll-write.server";
 import { expireRecords } from "../../app/lib/retention.server";
@@ -59,7 +59,7 @@ describe("P0 with D1 migrations", () => {
     expect(inbox.items[0]).toMatchObject({ body: "提案 5", display_name: "学生" });
   });
 
-  it("consumes the final invitation only once and keeps pending members outside internal data", async () => {
+  it("consumes the final invitation only once, activates the member immediately, and blocks suspended or pending accounts", async () => {
     await expect(activeMembership(db, learner, circle)).resolves.toBeNull();
     await expect(listEvents(db, outsider, circle)).resolves.toEqual([]);
     await expect(createInvite(db, outsider, circle, hash("b"), 7, 1)).rejects.toMatchObject({ status: 403 });
@@ -70,13 +70,48 @@ describe("P0 with D1 migrations", () => {
     expect(attempts.map(attempt => attempt.status).sort()).toEqual(["fulfilled", "rejected"]);
     expect(await db.prepare("select uses from invites where token_hash = ?").bind(hash("a")).first("uses")).toBe(1);
     const selected = attempts[0].status === "fulfilled" ? learner : outsider;
-    await acceptInvite(db, selected, hash("a"), "再送");
-    await expect(activeMembership(db, selected, circle)).resolves.toBeNull();
-    await updateMember(db, admin, circle, selected.id, "active", "member");
-    await expect(activeMembership(db, selected, circle)).resolves.toMatchObject({ status: "active" });
+    const expectedName = attempts[0].status === "fulfilled" ? "学生" : "訪問者";
+    await expect(acceptInvite(db, selected, hash("a"), "再送")).resolves.toBe(circle);
+    expect(await db.prepare("select uses from invites where token_hash = ?").bind(hash("a")).first("uses")).toBe(1);
+    await expect(activeMembership(db, selected, circle)).resolves.toMatchObject({
+      status: "active", role: "member", display_name: expectedName,
+    });
     await updateMember(db, admin, circle, selected.id, "suspended", "member");
     await expect(activeMembership(db, selected, circle)).resolves.toBeNull();
+
+    // Even with a fresh invite that still has remaining uses, suspended and pending members cannot reactivate themselves.
+    await createInvite(db, admin, circle, hash("f"), 7, 5);
+    await expect(acceptInvite(db, selected, hash("f"), "再参加")).resolves.toBeNull();
+    await expect(activeMembership(db, selected, circle)).resolves.toBeNull();
+    expect(await db.prepare("select uses from invites where token_hash = ?").bind(hash("f")).first("uses")).toBe(0);
     await expect(createInvite(db, selected, circle, hash("b"), 7, 1)).rejects.toMatchObject({ status: 403 });
+
+    // Existing pending memberships remain blocked until an admin activates them, even with an unused invite.
+    const legacyPending = await newActor();
+    await db.prepare("insert into memberships (circle_id, user_id, display_name, role, status) values (?, ?, '保留中', 'member', 'pending')")
+      .bind(circle, legacyPending.id).run();
+    await expect(acceptInvite(db, legacyPending, hash("f"), "別名")).resolves.toBeNull();
+    await expect(activeMembership(db, legacyPending, circle)).resolves.toBeNull();
+    expect(await db.prepare("select uses from invites where token_hash = ?").bind(hash("f")).first("uses")).toBe(0);
+    await updateMember(db, admin, circle, legacyPending.id, "active", "member");
+    await expect(activeMembership(db, legacyPending, circle)).resolves.toMatchObject({ status: "active", display_name: "保留中" });
+
+    // Revoked and expired invites reject POST acceptance and record invite codes in audit_logs.
+    const newcomer = await newActor();
+    await revokeInvite(db, admin, circle, hash("f").slice(0, 12));
+    await expect(acceptInvite(db, newcomer, hash("f"), "失効後")).rejects.toMatchObject({ reason: "invalid_invite", status: 400 });
+    await db.prepare("insert into invites (circle_id, token_hash, expires_at, max_uses) values (?, ?, ?, 5)")
+      .bind(circle, hash("e"), Date.now() - 1000).run();
+    await expect(acceptInvite(db, newcomer, hash("e"), "期限切れ")).rejects.toMatchObject({ reason: "invalid_invite", status: 400 });
+    const inviteLogs = await db.prepare(`select operation, target_id from audit_logs
+      where circle_id = ? and operation in ('invite_created', 'invite_accepted', 'invite_revoked')
+      order by id`).bind(circle).all<{ operation: string; target_id: string | null }>();
+    expect(inviteLogs.results).toEqual([
+      { operation: "invite_created", target_id: hash("a").slice(0, 12) },
+      { operation: "invite_accepted", target_id: hash("a").slice(0, 12) },
+      { operation: "invite_created", target_id: hash("f").slice(0, 12) },
+      { operation: "invite_revoked", target_id: hash("f").slice(0, 12) },
+    ]);
   });
 
   it("preserves private edits, rolls back invalid votes, and excludes retired options", async () => {
@@ -256,14 +291,13 @@ describe("P0 with D1 migrations", () => {
       .rejects.toMatchObject({ reason: "invalid_slots", status: 400 });
   });
 
-  it("counts votes from newly approved members, includes older ballots, and excludes suspended members", async () => {
+  it("counts votes from newly invited members, includes older ballots, and excludes suspended members", async () => {
     const respondent = await newActor();
     const id = await savePoll(db, admin, circle, null, null, pollInput(), proposedDates());
     const initial = (await pollDetail(db, admin, circle, id))!;
     const [first, second] = initial.slots;
     await createInvite(db, admin, circle, hash("3"), 7, 1);
-    await acceptInvite(db, respondent, hash("3"), "新メンバー");
-    await updateMember(db, admin, circle, respondent.id, "active", "member");
+    await expect(acceptInvite(db, respondent, hash("3"), "新メンバー")).resolves.toBe(circle);
     await expect(memberVote(db, respondent, circle, id, { [crypto.randomUUID()]: "yes" }))
       .rejects.toMatchObject({ reason: "invalid_votes" });
     const participant = () => db.prepare("select user_id from poll_participants where poll_id = ? and user_id = ?")

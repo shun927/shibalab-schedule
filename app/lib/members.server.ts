@@ -31,9 +31,9 @@ export async function listMembers(db: D1Database, actor: Actor, circle: string) 
     invites: (invites.results as InviteRow[]).map(invite => ({ ...invite, expires_at: isoTime(invite.expires_at) })) };
 }
 
-function auditInvite(db: D1Database, guard: string, who: string, operation: string) {
-  return db.prepare(`insert into audit_logs (circle_id, actor_id, operation)
-    select target_id, ?, ? from write_guards where id = ?`).bind(who, operation, guard);
+function auditInvite(db: D1Database, guard: string, who: string, operation: string, code: string) {
+  return db.prepare(`insert into audit_logs (circle_id, actor_id, operation, target_id)
+    select target_id, ?, ?, ? from write_guards where id = ?`).bind(who, operation, code, guard);
 }
 
 export async function createInvite(db: D1Database, actor: Actor, circle: string, hash: string, days: number, uses: number) {
@@ -41,7 +41,7 @@ export async function createInvite(db: D1Database, actor: Actor, circle: string,
     `insert into write_guards select ?, actor.circle_id from actor where ${adminRole}`, guard), guard => [
     db.prepare(`insert into invites (circle_id, token_hash, expires_at, max_uses)
       select target_id, ?, ${dbNow} + ?, ? from write_guards where id = ?`).bind(hash, days * dayMs, uses, guard),
-    auditInvite(db, guard, actor.id, "invite_created"),
+    auditInvite(db, guard, actor.id, "invite_created", hash.slice(0, 12)),
   ]);
   changed(result);
 }
@@ -54,22 +54,29 @@ export async function revokeInvite(db: D1Database, actor: Actor, circle: string,
     guard, code), guard => [
     db.prepare(`update invites set revoked_at = ${dbNow} where revoked_at is null and substr(token_hash, 1, 12) = ?
       and circle_id = (select target_id from write_guards where id = ?)`).bind(code, guard),
-    auditInvite(db, guard, actor.id, "invite_revoked"),
+    auditInvite(db, guard, actor.id, "invite_revoked", code),
   ]);
   changed(result, "invalid_invite", 404);
 }
+
+export type InviteStatus =
+  | { state: "open"; circleName: string }
+  | { state: "member"; circleId: string; active: boolean };
 
 /**
  * Read-only check for the invite page. It never consumes the token. Every unusable state returns null,
  * so the page cannot tell an expired, revoked, exhausted or unknown token apart.
  */
-export async function inviteStatus(db: D1Database, actor: Actor, hash: string): Promise<"open" | "member" | null> {
-  const row = await runQuery(db.prepare(`select exists (select 1 from memberships m
-      where m.circle_id = i.circle_id and m.user_id = ?) member, i.uses < i.max_uses open
-    from invites i where i.token_hash = ? and i.revoked_at is null and i.expires_at > ${dbNow} and exists (${activeSession})`)
-    .bind(actor.id, hash, actor.sessionHash, actor.id).first<{ member: number; open: number }>());
+export async function inviteStatus(db: D1Database, actor: Actor, hash: string): Promise<InviteStatus | null> {
+  const row = await runQuery(db.prepare(`select i.circle_id, c.name circle_name, m.status member_status, i.uses < i.max_uses open
+    from invites i join circles c on c.id = i.circle_id
+    left join memberships m on m.circle_id = i.circle_id and m.user_id = ?
+    where i.token_hash = ? and i.revoked_at is null and i.expires_at > ${dbNow} and exists (${activeSession})`)
+    .bind(actor.id, hash, actor.sessionHash, actor.id)
+    .first<{ circle_id: string; circle_name: string; member_status: string | null; open: number }>());
   if (!row) return null;
-  return row.member ? "member" : row.open ? "open" : null;
+  if (row.member_status !== null) return { state: "member", circleId: row.circle_id, active: row.member_status === "active" };
+  return row.open ? { state: "open", circleName: row.circle_name } : null;
 }
 
 export async function acceptInvite(db: D1Database, actor: Actor, hash: string, name: string) {
@@ -78,16 +85,18 @@ export async function acceptInvite(db: D1Database, actor: Actor, hash: string, n
       and i.expires_at > ${dbNow} and i.uses < i.max_uses and exists (${activeSession})
       and not exists (select 1 from memberships m where m.circle_id = i.circle_id and m.user_id = ?)`)
     .bind(guard, hash, actor.sessionHash, actor.id, actor.id), guard => [
-    db.prepare(`insert into memberships (circle_id, user_id, display_name)
-      select target_id, ?, ? from write_guards where id = ?`).bind(actor.id, name, guard),
+    db.prepare(`insert into memberships (circle_id, user_id, display_name, status)
+      select target_id, ?, ?, 'active' from write_guards where id = ?`).bind(actor.id, name, guard),
     db.prepare(`update invites set uses = uses + 1 where token_hash = ?
       and circle_id = (select target_id from write_guards where id = ?)`).bind(hash, guard),
-    auditInvite(db, guard, actor.id, "invite_accepted"),
-    db.prepare(`select m.status from invites i join memberships m on m.circle_id = i.circle_id
+    auditInvite(db, guard, actor.id, "invite_accepted", hash.slice(0, 12)),
+    db.prepare(`select i.circle_id, m.status from invites i join memberships m on m.circle_id = i.circle_id
       where i.token_hash = ? and i.revoked_at is null and i.expires_at > ${dbNow}
         and m.user_id = ? and exists (${activeSession})`).bind(hash, actor.id, actor.sessionHash, actor.id),
   ]);
-  if (!results[0].meta.changes && !results[4].results.length) throw new DatabaseError("invalid_invite", 400);
+  const membership = results[4].results[0] as { circle_id: string; status: string } | undefined;
+  if (!results[0].meta.changes && !membership) throw new DatabaseError("invalid_invite", 400);
+  return membership?.status === "active" ? membership.circle_id : null;
 }
 
 export async function updateMember(db: D1Database, actor: Actor, circle: string, user: string,

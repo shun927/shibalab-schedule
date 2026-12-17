@@ -61,10 +61,11 @@ export default function Members({ loaderData: { result, role, discord }, actionD
     <Feedback message={actionData?.error} />
     <StatusMessage message={actionData && "saved" in actionData ? actionData.saved : undefined} />
     <section className="panel form-panel stack"><h2>招待リンク</h2>
+      <p className="field-hint">リンクを開いて大学 Google アカウントでログインした人が、そのままメンバーとして参加できます。個別配布は1人、一斉配布時は必要な人数と短めの期限（1〜3日程度）を設定してください。</p>
       <Form method="post" className="stack compact">
         <div className="form-columns compact-pair">
-          <label className="field-label"><span className="label-text">有効日数</span><input name="days" type="number" min={1} max={30} defaultValue={7} required /></label>
-          <label className="field-label"><span className="label-text">利用上限</span><input name="uses" type="number" min={1} max={100} defaultValue={1} required /></label>
+          <label className="field-label"><span className="label-text">有効日数</span><input name="days" type="number" inputMode="numeric" min={1} max={30} defaultValue={3} required /></label>
+          <label className="field-label"><span className="label-text">利用上限</span><input name="uses" type="number" inputMode="numeric" min={1} max={100} defaultValue={1} required /></label>
         </div><div><button type="submit" className="button primary" name="intent" value="invite">招待リンクを発行</button></div>
       </Form>
       {actionData && "invite" in actionData && actionData.invite && <ShareLink

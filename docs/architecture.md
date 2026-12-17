@@ -66,8 +66,7 @@ sequenceDiagram
     W-->>M: セッション Cookie を発行
     opt 初めて招待を受ける
         M->>W: 招待リンクから表示名を登録
-        W->>D: 招待枠を1つ消費し、承認待ちの所属を作成
-        Note over W,D: 管理者が承認すると所属が active になる
+        W->>D: 招待枠を1つ消費し、有効な所属（active）を作成
     end
     M->>W: サークルページを開く
     W->>D: セッション・対象サークル・所属状態を確認
@@ -75,7 +74,7 @@ sequenceDiagram
     W-->>M: カレンダーを表示
 ```
 
-Google は本人確認を行います。画面や操作へのアクセスは、アプリが D1 の `memberships` を確認して決めます。未招待・承認待ち・停止中のアカウントはサークル内部に入れません。オーナーと管理者は招待・承認を扱い、主催者または管理権限を持つメンバーが調整を確定できます。ログイン用 Cookie のトークンは D1 にハッシュで保存され、セッションの有効期限は7日です。ログアウト時は D1 のセッションを削除します。 [`google.server.ts`](../app/lib/google.server.ts) · [`session.server.ts`](../app/lib/session.server.ts) · [`members.server.ts`](../app/lib/members.server.ts)
+Google は本人確認を行います。画面や操作へのアクセスは、アプリが D1 の `memberships` を確認して決めます。未招待・承認待ち・停止中のアカウントはサークル内部に入れません。オーナーと管理者は招待リンクの発行・失効やメンバーの権限・利用停止を扱い、主催者または管理権限を持つメンバーが調整を確定できます。ログイン用 Cookie のトークンは D1 にハッシュで保存され、セッションの有効期限は7日です。ログアウト時は D1 のセッションを削除します。 [`google.server.ts`](../app/lib/google.server.ts) · [`session.server.ts`](../app/lib/session.server.ts) · [`members.server.ts`](../app/lib/members.server.ts)
 
 ## 3. ゲスト回答
 
